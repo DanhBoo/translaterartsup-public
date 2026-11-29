@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TranslaterArtSup</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="" width="20" height="20">
+    <h1>Dịch web</h1>
+    <span id="status" class="dot" title="Đang kiểm tra máy chủ…"></span>
+  </header>
+
+  <div id="serverMsg" class="msg" hidden></div>
+
+  <button id="translateNow" class="primary" type="button">Bật / tắt dịch web <kbd id="kbdTranslate">Alt+T</kbd></button>
+
+  <section>
+    <div class="row webrow">
+      <label class="switch row"><input type="checkbox" id="webTranslate"> <span><b>Dịch web</b></span></label>
+      <label class="tgt">sang <select id="target"></select></label>
+    </div>
+    <p class="hint">Tự dịch mọi trang không phải ngôn ngữ đích (chữ + ảnh truyện). Bấm nút nổi để tắt / bật lại cho trang đang xem.</p>
+    <label class="full col">Không dịch các trang: <span class="hint inline">(mỗi dòng một tên miền; bấm nút tay vẫn dùng được)</span>
+      <textarea id="excludeSites" rows="4" spellcheck="false" placeholder="mail.google.com&#10;*.bank"></textarea>
+    </label>
+    <label class="row switch"><input type="checkbox" id="siteEnabled"> <span>Bật extension trên <b id="siteName">trang này</b></span></label>
+  </section>
+
+  <section class="grid">
+    <label class="full">Chế độ bấm nút
+      <select id="tapMode">
+        <option value="page">Dịch cả trang (mặc định)</option>
+        <option value="viewport">Chỉ dịch khung đang nhìn</option>
+      </select>
+    </label>
+    <label>Chữ trên trang (nguồn)
+      <select id="source"></select>
+    </label>
+    <label>Engine
+      <select id="engine"></select>
+    </label>
+    <label>Ngôn ngữ chữ trong ảnh (OCR)
+      <select id="ocrLang">
+        <option value="auto">Tự nhận</option>
+        <option value="zh-CN">Trung giản thể</option>
+        <option value="zh-TW">Trung phồn thể</option>
+        <option value="ja">Nhật</option>
+        <option value="en">Anh</option>
+        <option value="ko">Hàn</option>
+        <option value="vi">Việt</option>
+      </select>
+    </label>
+    <label class="full">Glossary (tên riêng theo bộ truyện)
+      <select id="glossary"><option value="">— không dùng —</option></select>
+    </label>
+  </section>
+
+  <section>
+    <label class="row switch"><input type="checkbox" id="imageMode"> <span>Dịch chữ trong ảnh (chụp khung nhìn + OCR)</span></label>
+    <label class="row switch"><input type="checkbox" id="textMode"> <span>Dịch chữ trên trang</span></label>
+    <label class="row switch"><input type="checkbox" id="keepOnScroll"> <span>Giữ khi cuộn</span></label>
+    <label class="row switch"><input type="checkbox" id="autoMode"> <span>Tự dịch khi dừng cuộn <kbd id="kbdAuto">Alt+Y</kbd></span></label>
+    <label class="row switch"><input type="checkbox" id="autoNames"> <span>Tự nhận tên riêng (Hán-Việt)</span></label>
+    <label class="row range">Độ đục khung dịch
+      <input type="range" id="opacity" min="0.3" max="1" step="0.02">
+      <output id="opacityOut"></output>
+    </label>
+  </section>
+
+  <section>
+    <div class="row">
+      <span id="cacheInfo" class="hint">Bộ nhớ dịch: …</span>
+      <button id="clearCache" type="button">Xoá bộ nhớ dịch</button>
+    </div>
+  </section>
+
+  <details>
+    <summary>Máy chủ dịch</summary>
+    <label class="full">Địa chỉ backend
+      <input type="url" id="backendUrl" placeholder="http://127.0.0.1:8765" spellcheck="false">
+    </label>
+    <div class="row actions">
+      <button id="saveUrl" type="button">Lưu &amp; kiểm tra</button>
+      <a id="shortcuts" href="#">Đổi phím tắt</a>
+      <a id="openApp" href="http://127.0.0.1:8765/" target="_blank" rel="noopener">Mở web app đầy đủ ↗</a>
+    </div>
+    <p class="hint">Chỉ nhận địa chỉ máy local (127.0.0.1 / localhost). Nội dung trang không gửi đi đâu khác.</p>
+  </details>
+
+  <footer id="saved" aria-live="polite"></footer>
+
+  <script src="common.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

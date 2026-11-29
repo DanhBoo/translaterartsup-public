@@ -1,0 +1,15 @@
+engine=google detected=ja flags=[] secs=1.5 src_lines=7 out_lines=7
+[1] SRC: 僕がその猫を拾ったのは、雨の降る六月の夜だった。
+[1] OUT: Đó là một đêm tháng sáu mưa khi tôi nhặt được con mèo.
+[2] SRC: コンビニの帰り道、電柱の陰で小さな声がした。にゃあ、と。
+[2] OUT: Trên đường từ cửa hàng tiện lợi về nhà, tôi nghe thấy một giọng nói nhỏ sau cột điện thoại. Meo.
+[3] SRC: しゃがみこんで覗くと、びしょ濡れの子猫が震えていた。僕は迷わず傘を傾けて、そいつをパーカーの中に入れた。
+[3] OUT: Khi tôi cúi xuống nhìn vào trong, tôi thấy một chú mèo con ướt sũng đang run rẩy. Không chút do dự, tôi lật chiếc ô của mình lên và nhét nó vào trong áo hoodie.
+[4] SRC: 「……お前、ひとりなのか？」
+[4] OUT: "...Cậu ở một mình à?"
+[5] SRC: 返事の代わりに、子猫はゴロゴロと喉を鳴らした。
+[5] OUT: Thay vì trả lời, chú mèo con lại kêu gừ gừ.
+[6] SRC: 翌朝、隣の部屋の高橋さんにそのことを話すと、彼女は目を輝かせて言った。「えっ、見せて見せて！名前はもう決めたの、小野くん？」
+[6] OUT: Sáng hôm sau, khi tôi nói với Takahashi-san, người ở phòng bên cạnh, về điều đó, mắt cô ấy sáng lên và cô ấy nói, "Ơ, cho tôi xem, cho tôi xem! Cậu đã quyết định được tên chưa, Ono-kun?"
+[7] SRC: 
+[7] OUT: 

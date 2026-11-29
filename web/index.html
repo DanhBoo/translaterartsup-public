@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TranslaterArtSup</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%232563eb%22/%3E%3Ctext x=%2216%22 y=%2223%22 font-size=%2218%22 text-anchor=%22middle%22 fill=%22white%22 font-family=%22sans-serif%22%3EV%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+  <script src="text.js" defer></script>
+  <script src="novel.js" defer></script>
+  <script src="comic.js" defer></script>
+  <script src="glossary.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">TranslaterArtSup <span class="brand-sub">dịch miễn phí ↔ tiếng Việt</span></div>
+  <nav class="tabs" role="tablist" aria-label="Chế độ">
+    <button role="tab" class="tab" data-tab="text" id="tab-text" aria-controls="panel-text">Văn bản</button>
+    <button role="tab" class="tab" data-tab="novel" id="tab-novel" aria-controls="panel-novel">Truyện chữ</button>
+    <button role="tab" class="tab" data-tab="comic" id="tab-comic" aria-controls="panel-comic">Truyện tranh / Ảnh</button>
+    <button role="tab" class="tab" data-tab="glossary" id="tab-glossary" aria-controls="panel-glossary">Glossary</button>
+  </nav>
+</header>
+
+<section class="settings" aria-label="Cài đặt dịch">
+  <label class="field">
+    <span>Nguồn</span>
+    <select id="sel-source"></select>
+  </label>
+  <button type="button" id="btn-swap" class="btn icon" title="Đổi chiều ngôn ngữ của tab đang mở (tab Văn bản đổi cả nội dung)">⇄</button>
+  <label class="field">
+    <span>Đích</span>
+    <select id="sel-target"></select>
+  </label>
+  <label class="field">
+    <span>Engine</span>
+    <select id="sel-engine"></select>
+  </label>
+  <label class="field">
+    <span>Glossary</span>
+    <select id="sel-glossary"></select>
+  </label>
+  <span class="small muted scope-hint" id="lang-scope" title="Mỗi tab (Văn bản, Truyện chữ, Truyện tranh) nhớ ngôn ngữ nguồn/đích riêng"></span>
+</section>
+
+<main>
+  <!-- ============ Văn bản ============ -->
+  <section class="panel" id="panel-text" role="tabpanel" aria-labelledby="tab-text">
+    <div class="panes">
+      <div class="pane">
+        <div class="pane-head">
+          <span class="pane-title">Văn bản gốc</span>
+          <span class="muted small" id="txt-count">0 ký tự</span>
+        </div>
+        <textarea id="txt-src" spellcheck="false" placeholder="Dán văn bản cần dịch… (Ctrl+Enter để dịch)"></textarea>
+        <div class="pane-actions">
+          <button type="button" class="btn primary" id="btn-translate">Dịch <kbd>Ctrl+Enter</kbd></button>
+          <button type="button" class="btn" id="btn-hanviet" title="Phiên âm Hán-Việt đoạn đang chọn (hoặc toàn bộ)">Hán-Việt</button>
+          <button type="button" class="btn ghost" id="btn-clear-src">Xoá</button>
+        </div>
+      </div>
+      <div class="pane">
+        <div class="pane-head">
+          <span class="pane-title">Bản dịch</span>
+          <button type="button" class="btn small" id="btn-copy" disabled>Sao chép</button>
+        </div>
+        <div id="txt-out" class="output" aria-live="polite"></div>
+        <div class="pane-meta" id="txt-meta"></div>
+      </div>
+    </div>
+    <div class="hv-panel hidden" id="hv-panel">
+      <div class="hv-head">
+        <strong>Hán-Việt</strong>
+        <button type="button" class="btn ghost small" id="hv-close" aria-label="Đóng">×</button>
+      </div>
+      <div class="hv-src" id="hv-src"></div>
+      <div class="hv-row">
+        <input type="text" id="hv-dst" aria-label="Âm Hán-Việt (có thể sửa)">
+        <button type="button" class="btn" id="hv-add">Thêm vào glossary</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Truyện chữ ============ -->
+  <section class="panel" id="panel-novel" role="tabpanel" aria-labelledby="tab-novel">
+    <form class="row wrap" id="novel-form">
+      <input type="url" id="novel-url" class="grow" placeholder="Dán URL chương truyện (syosetu, kakuyomu, royalroad, web truyện Trung…)" required>
+      <button type="submit" class="btn primary" id="novel-go">Tải &amp; dịch</button>
+      <label class="check" title="Tự phát hiện tên người / địa danh tiếng Trung và giữ dạng Hán-Việt (vd 林动 → Lâm Động)">
+        <input type="checkbox" id="novel-auto-names" checked> Tự nhận tên riêng (Hán-Việt)
+      </label>
+      <details class="history" id="novel-history">
+        <summary class="btn">Lịch sử</summary>
+        <ol id="novel-history-list" class="history-list"></ol>
+      </details>
+    </form>
+    <div class="loading hidden" id="novel-loading">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="novel-loading-text">Đang tải &amp; dịch…</span>
+      <button type="button" class="btn small" id="novel-cancel">Huỷ</button>
+    </div>
+    <div class="reader-bar hidden" id="reader-bar">
+      <div class="seg" role="group" aria-label="Chế độ hiển thị" id="novel-modes">
+        <button type="button" data-mode="bi">Song ngữ</button>
+        <button type="button" data-mode="tr">Chỉ bản dịch</button>
+        <button type="button" data-mode="orig">Chỉ bản gốc</button>
+      </div>
+      <div class="row">
+        <button type="button" class="btn small" id="font-dec" title="Chữ nhỏ hơn">A−</button>
+        <span class="small muted" id="font-size-label"></span>
+        <button type="button" class="btn small" id="font-inc" title="Chữ to hơn">A+</button>
+      </div>
+    </div>
+    <article class="reader hidden" id="reader">
+      <nav class="chap-nav">
+        <button type="button" class="btn" data-nav="prev">← Chương trước</button>
+        <button type="button" class="btn" data-nav="next">Chương sau →</button>
+      </nav>
+      <header class="chap-head">
+        <h2 id="chap-title-tr"></h2>
+        <p class="chap-title-orig orig" id="chap-title-orig"></p>
+        <p class="small muted" id="chap-meta"></p>
+      </header>
+      <div id="chap-body"></div>
+      <nav class="chap-nav">
+        <button type="button" class="btn" data-nav="prev">← Chương trước</button>
+        <button type="button" class="btn" data-nav="next">Chương sau →</button>
+      </nav>
+      <p class="small muted center">Phím ← / → để chuyển chương. Bôi đen chữ gốc để tra Hán-Việt / thêm glossary.</p>
+    </article>
+    <div class="sel-toolbar hidden" id="sel-toolbar" role="toolbar" aria-label="Công cụ chữ đã chọn">
+      <button type="button" class="btn small" data-act="hanviet">Hán-Việt</button>
+      <button type="button" class="btn small" data-act="glossary">Thêm glossary</button>
+      <span class="sel-result" id="sel-result"></span>
+    </div>
+  </section>
+
+  <!-- ============ Truyện tranh / Ảnh ============ -->
+  <section class="panel" id="panel-comic" role="tabpanel" aria-labelledby="tab-comic">
+    <div class="comic-inputs">
+      <div class="dropzone" id="dropzone" tabindex="0">
+        <p><strong>Kéo thả ảnh vào đây</strong>, dán ảnh (Ctrl+V) hoặc</p>
+        <label class="btn">Chọn ảnh…<input type="file" id="comic-files" accept="image/*" multiple hidden></label>
+      </div>
+      <div class="comic-urls">
+        <form class="row" id="comic-img-form">
+          <input type="url" id="comic-img-url" class="grow" placeholder="URL ảnh" required>
+          <button type="submit" class="btn">Thêm ảnh</button>
+        </form>
+        <div class="row wrap">
+          <label class="field inline"><span>Ngôn ngữ OCR</span>
+            <select id="comic-lang">
+              <option value="auto">Tự nhận diện</option>
+              <option value="ja">Tiếng Nhật</option>
+              <option value="zh-CN">Tiếng Trung (giản thể)</option>
+              <option value="zh-TW">Tiếng Trung (phồn thể)</option>
+              <option value="en">Tiếng Anh</option>
+              <option value="ko">Tiếng Hàn</option>
+              <option value="vi">Tiếng Việt</option>
+            </select>
+          </label>
+          <span class="small muted" id="ocr-status"></span>
+        </div>
+      </div>
+    </div>
+    <div class="strip-bar row wrap">
+      <span class="small muted" id="strip-count">Chưa có ảnh</span>
+      <span class="grow"></span>
+      <button type="button" class="btn primary" id="comic-all" disabled>Dịch tất cả</button>
+      <button type="button" class="btn hidden" id="comic-cancel">Huỷ</button>
+      <button type="button" class="btn ghost" id="comic-clear" disabled>Xoá hết</button>
+    </div>
+    <div class="strip" id="strip"></div>
+    <div class="comic-work hidden" id="comic-work">
+      <div class="comic-main">
+        <div class="row wrap comic-tools">
+          <label class="field inline"><span>Độ mờ nền chữ</span>
+            <input type="range" id="comic-opacity" min="0" max="100" value="92">
+            <span class="small" id="comic-opacity-val">92%</span>
+          </label>
+          <button type="button" class="btn" id="comic-orig" aria-pressed="false" title="Giữ phím O để xem nhanh">Hiện bản gốc <kbd>O</kbd></button>
+          <button type="button" class="btn" id="comic-redo">Dịch lại</button>
+          <button type="button" class="btn primary" id="comic-download" disabled>Tải ảnh đã dịch</button>
+        </div>
+        <div class="canvas-wrap" id="canvas-wrap">
+          <canvas id="comic-canvas"></canvas>
+          <div class="comic-status hidden" id="comic-status"></div>
+          <div class="tip hidden" id="comic-tip"></div>
+          <div class="block-editor hidden" id="block-editor">
+            <div class="small muted" id="be-orig"></div>
+            <textarea id="be-text" rows="4"></textarea>
+            <div class="row">
+              <button type="button" class="btn primary small" id="be-save">Lưu</button>
+              <button type="button" class="btn small" id="be-cancel">Huỷ</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside class="comic-side">
+        <h3>Khối chữ <span class="small muted" id="block-count"></span></h3>
+        <div class="pane-meta" id="comic-meta"></div>
+        <ol class="block-list" id="block-list"></ol>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============ Glossary ============ -->
+  <section class="panel" id="panel-glossary" role="tabpanel" aria-labelledby="tab-glossary">
+    <div class="row wrap">
+      <label class="field inline"><span>Bộ glossary</span>
+        <select id="g-slug"></select>
+      </label>
+      <form class="row" id="g-new-form">
+        <input type="text" id="g-new" placeholder="ten-bo-moi" maxlength="64" aria-label="Tên glossary mới">
+        <button type="submit" class="btn">Tạo mới</button>
+      </form>
+      <span class="small muted">Chỉ dùng a-z, 0-9, “-”, “_”. Bộ mẫu <code>tien-hiep</code> có thể đã có sẵn.</span>
+    </div>
+    <div class="g-grid">
+      <div class="g-table-wrap">
+        <div class="row wrap">
+          <input type="search" id="g-search" class="grow" placeholder="Tìm trong glossary…">
+          <span class="small muted" id="g-count"></span>
+        </div>
+        <form class="row g-add" id="g-add-form">
+          <input type="text" id="g-src" placeholder="Gốc (vd 林动)" required>
+          <span aria-hidden="true">→</span>
+          <input type="text" id="g-dst" placeholder="Dịch (vd Lâm Động)" required>
+          <button type="button" class="btn ghost small" id="g-src-hv" title="Điền âm Hán-Việt">HV</button>
+          <button type="submit" class="btn primary">Thêm</button>
+        </form>
+        <table class="g-table">
+          <thead><tr><th>Gốc</th><th>Dịch</th><th></th></tr></thead>
+          <tbody id="g-body"></tbody>
+        </table>
+        <p class="muted small hidden" id="g-empty">Chưa có mục nào.</p>
+      </div>
+      <div class="g-bulk">
+        <h3>Nhập / xuất hàng loạt</h3>
+        <p class="small muted">Mỗi dòng một mục dạng <code>gốc=dịch</code>. Dòng bắt đầu bằng # bị bỏ qua.</p>
+        <textarea id="g-bulk" rows="12" spellcheck="false" placeholder="林动=Lâm Động&#10;斗气=Đấu khí"></textarea>
+        <div class="row wrap">
+          <button type="button" class="btn primary" id="g-import">Nhập</button>
+          <button type="button" class="btn" id="g-export">Xuất ra ô trên</button>
+          <button type="button" class="btn" id="g-download">Tải .txt</button>
+          <span class="small muted" id="g-bulk-status"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <span>Miễn phí — Google Translate (web), MyMemory, LLM tuỳ chọn</span>
+  <span class="status"><span class="dot" id="status-dot"></span><span id="status-text">Đang kết nối…</span></span>
+</footer>
+
+<div class="toasts" id="toasts" aria-live="assertive"></div>
+</body>
+</html>

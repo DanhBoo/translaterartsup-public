@@ -1,0 +1,25 @@
+engine=google detected=zh-CN flags=[] secs=0.0 src_lines=12 out_lines=12
+[1] SRC: 苏晴推开咖啡馆的门时，顾言已经坐在靠窗的位置等了二十分钟。他面前的拿铁早就凉了，杯沿上的奶泡塌成了一圈。
+[1] OUT: Khi Tô Thanh mở cửa quán cà phê, Cố Ngôn đã ngồi bên cửa sổ đợi hai mươi phút. Ly latte trước mặt anh đã nguội từ lâu, bọt sữa trên mép cốc tan thành hình tròn.
+[2] SRC: 
+[2] OUT: 
+[3] SRC: “抱歉，路上堵车。”苏晴把包放在椅子上，坐下后才发现他的脸色不太好。“你怎么了？脸这么白。”
+[3] OUT: “Xin lỗi, trên đường đang tắc đường.” Tô Thanh đặt túi xách lên ghế. Sau khi ngồi xuống, cô nhận ra sắc mặt anh không được tốt. "Em sao vậy? Mặt em tái nhợt quá."
+[4] SRC: 
+[4] OUT: 
+[5] SRC: 顾言沉默了几秒，把一个牛皮纸信封推到她面前：“你先看看这个。”
+[5] OUT: Cố Yên im lặng vài giây, sau đó đẩy một phong bì giấy màu nâu đến trước mặt cô: “Cô xem cái này trước đi.”
+[6] SRC: 
+[6] OUT: 
+[7] SRC: 苏晴打开信封，里面是一份体检报告。她的手指停在最后一行字上，半天没有动。
+[7] OUT: Tô Thanh mở phong bì, bên trong là một tờ báo cáo khám sức khỏe. Những ngón tay của cô dừng lại ở dòng cuối cùng và không cử động một lúc lâu.
+[8] SRC: 
+[8] OUT: 
+[9] SRC: “医生说，还有希望。”顾言的声音很轻，“我只是……不想一个人去听结果。”
+[9] OUT: "Bác sĩ nói vẫn còn hy vọng." Giọng Cố Ngôn rất nhẹ nhàng, "Tôi chỉ... không muốn một mình nghe kết quả."
+[10] SRC: 
+[10] OUT: 
+[11] SRC: 苏晴抬起头，眼眶有些发红，却笑了一下：“傻瓜，谁说你是一个人？”
+[11] OUT: Tô Thanh ngẩng đầu, đôi mắt có chút đỏ lên, nhưng lại cười: "Ngu ngốc, ai nói ngươi một mình?"
+[12] SRC: 
+[12] OUT: 

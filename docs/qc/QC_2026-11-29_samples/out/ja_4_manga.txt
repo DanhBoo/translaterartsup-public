@@ -1,0 +1,25 @@
+engine=google detected=ja flags=[] secs=1.2 src_lines=12 out_lines=12
+[1] SRC: ドンッ！！
+[1] OUT: Giảng viên đại học!!
+[2] SRC: 「なっ……」
+[2] OUT: "Cái gì..."
+[3] SRC: 「嘘だろ……」
+[3] OUT: "Đó là lời nói dối..."
+[4] SRC: 「先輩！？」
+[4] OUT: “Tiền bối!?”
+[5] SRC: 「来るな、美咲！」
+[5] OUT: "Đừng đến, Misaki!"
+[6] SRC: ゴゴゴゴ……
+[6] OUT: Gogogogo...
+[7] SRC: 「ここは俺が食い止める」
+[7] OUT: “Tôi sẽ dừng bạn ở đây.”
+[8] SRC: 「でも、隼人先輩ひとりじゃ……！」
+[8] OUT: "Nhưng Hayato-senpai chỉ có một mình...!"
+[9] SRC: 「行け！！」
+[9] OUT: "Đi!!"
+[10] SRC: ザッ
+[10] OUT: Thế thôi
+[11] SRC: 「……絶対、戻ってきてくださいね」
+[11] OUT: “…Xin hãy chắc chắn quay lại.”
+[12] SRC: 
+[12] OUT: 

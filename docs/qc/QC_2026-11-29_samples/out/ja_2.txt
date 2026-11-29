@@ -1,0 +1,15 @@
+engine=google detected=ja flags=[] secs=2.1 src_lines=7 out_lines=7
+[1] SRC: 「お嬢様、お茶の準備ができました」
+[1] OUT: “Cô ơi, trà đã sẵn sàng rồi.”
+[2] SRC: 執事のセバスが静かに扉を開けると、窓辺に座っていたエリナ・フォン・ローゼンベルクが振り返った。
+[2] OUT: Khi người quản gia Sebas lặng lẽ mở cửa, Elina von Rosenberg, người đang ngồi bên cửa sổ, quay lại.
+[3] SRC: 「ありがとう、セバス。……ねえ、今日の舞踏会、本当に私が行かなきゃだめ？」
+[3] OUT: "Cảm ơn Sebas. Này, bạn có chắc hôm nay tôi phải đi dự vũ hội không?"
+[4] SRC: 「はい。陛下直々のご招待でございますので」
+[4] OUT: "Vâng. Đây là lời mời cá nhân của Bệ Hạ."
+[5] SRC: エリナは小さくため息をついた。「わかってるわよ。でも、あのアルベルト殿下と踊るなんて、想像しただけで頭が痛いわ」
+[5] OUT: Erina thở dài một tiếng. "Tôi biết. Nhưng chỉ nghĩ đến việc khiêu vũ với Hoàng tử Albert thôi cũng khiến tôi đau đầu rồi."
+[6] SRC: セバスは微笑みを浮かべたまま、ティーカップをそっと差し出した。「お嬢様なら、きっと大丈夫でございます」
+[6] OUT: Sebas nhẹ nhàng đưa tách trà ra với nụ cười trên môi. “Tôi chắc chắn cô sẽ ổn thôi, cô gái trẻ.”
+[7] SRC: 
+[7] OUT: 

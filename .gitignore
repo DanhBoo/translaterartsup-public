@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+data/raw/
+data/tessdata/
+data/cache.sqlite*
+docs/qc/screens/
+.claude/settings.local.json
+data/models/
+.chrome-debug-profile/
+*.log
+.chrome-debug-profile-h/

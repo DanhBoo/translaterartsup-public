@@ -1,0 +1,13 @@
+engine=google detected=zh-CN flags=[] secs=0.0 src_lines=6 out_lines=6
+[1] SRC: 夜色渐深，青石镇的街道上只剩下几盏摇晃的灯笼。萧云背着竹篓从后山回来，衣角还沾着露水。他刚走到药铺门口，就听见里面传来一阵压低的争吵声。
+[1] OUT: Màn đêm càng lúc càng tối, trên đường phố thị trấn Qingshi chỉ còn lại vài chiếc đèn lồng đung đưa. Tiêu Vân từ núi sau trở về, trên lưng khoác chiếc thúng tre, quần áo còn đọng sương. Vừa đến cửa hiệu thuốc, anh đã nghe thấy tiếng cãi vã nghèn nghẹt từ bên trong truyền ra.
+[2] SRC: 
+[2] OUT: 
+[3] SRC: “三天之内交不出那株紫灵草，你们林家就别想在镇上立足了！”说话的是赵家的管事赵坤，他把茶杯重重地拍在桌上。林婉儿咬着嘴唇，低声道：“赵管事，紫灵草生在断魂崖上，十年才开一次花，三天怎么可能找得到？”
+[3] OUT: "Nếu trong vòng ba ngày không giao ra được tử linh thảo kia, Lâm gia của ngươi vĩnh viễn không có chỗ đứng trong trấn!" Người lên tiếng chính là Triệu Khôn, quản gia của nhà họ Triệu, người đập mạnh tách trà xuống bàn. Lâm Uyển Nhi cắn môi, thấp giọng nói: "Triệu quản lý, Tử Linh Thảo mọc ở Hoang Hồn Nhai, mười năm mới nở một lần, ba ngày làm sao có thể tìm được?"
+[4] SRC: 
+[4] OUT: 
+[5] SRC: 萧云推门而入，把竹篓放在柜台上，淡淡一笑：“谁说找不到？”他掀开篓上的青布，一株泛着淡紫光芒的灵草静静躺在里面。赵坤脸色一变，林婉儿却愣住了，半晌才轻声问：“萧大哥，你……你昨夜去了断魂崖？”
+[5] OUT: Tiêu Vân đẩy cửa ra, đặt giỏ tre lên quầy, cười nhạt: “Ai nói không tìm được?” Anh mở tấm vải xanh trên giỏ ra, bên trong có một ngọn cỏ tâm linh rực rỡ ánh hoa oải hương nằm lặng lẽ. Triệu Khôn sắc mặt thay đổi, nhưng Lâm Uyển Nhi lại sững sờ. Một lúc sau, cô mới nhẹ nhàng hỏi: "Anh Tiêu, anh... tối qua anh có đến Vách đá Đoan Hồn không?"
+[6] SRC: 
+[6] OUT: 

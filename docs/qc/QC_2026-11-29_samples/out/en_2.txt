@@ -1,0 +1,25 @@
+engine=google detected=en flags=[] secs=0.9 src_lines=12 out_lines=12
+[1] SRC: Priya Nair had exactly four minutes to catch the 7:42 train, and her phone was at three percent.
+[1] OUT: Priya Nair có đúng bốn phút để bắt chuyến tàu lúc 7:42 và điện thoại của cô ấy đang ở mức 3%.
+[2] SRC: 
+[2] OUT: 
+[3] SRC: She shoved her laptop into her bag, grabbed a granola bar from the counter, and nearly tripped over her roommate's shoes. "Jake! I told you to stop leaving these here!"
+[3] OUT: Cô nhét máy tính xách tay vào túi, lấy một thanh granola trên quầy và suýt vấp phải giày của bạn cùng phòng. "Jake! Tôi đã bảo anh đừng để những thứ này ở đây mà!"
+[4] SRC: 
+[4] OUT: 
+[5] SRC: "Sorry!" came the muffled reply from the bathroom. "Hey, did you see my text about the rent?"
+[5] OUT: "Lấy làm tiếc!" tiếng trả lời nghèn nghẹt vang lên từ phòng tắm. "Này, bạn có thấy tin nhắn của tôi về tiền thuê nhà không?"
+[6] SRC: 
+[6] OUT: 
+[7] SRC: "Later!" she shouted, already halfway out the door. The elevator was out of order again, so she took the stairs two at a time, cursing under her breath.
+[7] OUT: "Sau đó!" cô hét lên khi đã đi được nửa đường ra khỏi cửa. Thang máy lại không hoạt động nên cô đi lên hai bậc thang một lần, thầm chửi rủa.
+[8] SRC: 
+[8] OUT: 
+[9] SRC: She made it onto the platform just as the doors began to close. A tall man in a gray coat stuck his arm out and held them open for her. "Rough morning?" he asked, smiling.
+[9] OUT: Cô ấy bước lên sân ga đúng lúc cánh cửa bắt đầu đóng lại. Một người đàn ông cao lớn mặc áo khoác xám chìa tay ra và mở rộng chúng cho cô. "Buổi sáng khó khăn?" Anh mỉm cười hỏi.
+[10] SRC: 
+[10] OUT: 
+[11] SRC: "You have no idea," Priya said.
+[11] OUT: "Bạn không biết," Priya nói.
+[12] SRC: 
+[12] OUT: 

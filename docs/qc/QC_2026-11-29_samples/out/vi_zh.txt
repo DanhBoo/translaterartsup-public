@@ -1,0 +1,13 @@
+engine=google detected=vi flags=[] secs=1.1 src_lines=6 out_lines=6
+[1] SRC: Lâm Phong đứng trên đỉnh núi, nhìn xuống Thiên Kiếm Tông đang chìm trong biển mây.
+[1] OUT: 林风站在山顶，俯视着沉入云海的天剑堂。
+[2] SRC: 
+[2] OUT: 
+[3] SRC: “Sư phụ, đệ tử nhất định sẽ báo thù cho người,” hắn khẽ nói.
+[3] OUT: “师尊，我一定会为您报仇的。”他轻声说道。
+[4] SRC: 
+[4] OUT: 
+[5] SRC: Sau lưng hắn, một giọng nói già nua vang lên: “Tiểu tử, chỉ với tu vi Trúc Cơ của ngươi, báo thù thế nào?”
+[5] OUT: 身后，一道苍老的声音响起：“小子，仅凭你一个竹基，如何报仇？”
+[6] SRC: 
+[6] OUT: 

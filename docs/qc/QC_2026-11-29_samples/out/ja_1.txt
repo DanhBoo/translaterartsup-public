@@ -1,0 +1,17 @@
+engine=google detected=ja flags=[] secs=1.4 src_lines=8 out_lines=8
+[1] SRC: 「おい、遅いぞ！」
+[1] OUT: "Này, cậu đến muộn!"
+[2] SRC: 昇降口で待っていた佐々木健太が、腕時計を指さしながら叫んだ。俺は息を切らしながら手を振る。
+[2] OUT: Kenta Sasaki, người đang đợi ở lối vào, hét lên trong khi chỉ vào đồng hồ của mình. Tôi vẫy tay thở hổn hển.
+[3] SRC: 「悪い悪い、日直の仕事が長引いてさ」
+[3] OUT: “Tệ quá, ca ngày làm việc lâu quá.”
+[4] SRC: 「ったく、陽翔はいつもそうだよな。……で、例の件、ちゃんと聞いてきたか？」
+[4] OUT: “Chà, Yousho luôn như vậy.… Vậy, cậu thực sự đã hỏi tôi về vấn đề đó à?”
+[5] SRC: 健太が声をひそめる。例の件というのは、三年の藤原先輩が文芸部を辞めるという噂のことだ。
+[5] OUT: Kenta hạ giọng. Sự việc được đề cập là tin đồn rằng Fujiwara-senpai, sinh viên năm ba, sẽ xin nghỉ việc ở câu lạc bộ văn học.
+[6] SRC: 「ああ。先輩本人に聞いたら、『辞めないよ、ただの噂』って笑ってた」
+[6] OUT: "Ừ. Khi tôi hỏi tiền bối, anh ấy cười và nói: ``Tôi không bỏ việc, đó chỉ là tin đồn thôi.''
+[7] SRC: 「マジか！よかったぁ……」健太はその場にへなへなと座り込んだ。
+[7] OUT: "Nghiêm túc đấy! Hay quá…” Kenta ngồi phịch xuống tại chỗ.
+[8] SRC: 
+[8] OUT: 

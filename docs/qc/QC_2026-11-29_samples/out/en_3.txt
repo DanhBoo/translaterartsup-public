@@ -1,0 +1,21 @@
+engine=google detected=en flags=[] secs=0.7 src_lines=10 out_lines=10
+[1] SRC: The letter arrived on a Tuesday, sealed with black wax and stamped with the crest of House Valemont. Old Mr. Hargrove, the butler, carried it up to the study on a silver tray.
+[1] OUT: Bức thư được gửi đến vào ngày thứ Ba, được niêm phong bằng sáp đen và đóng dấu huy hiệu của Nhà Valemont. Ông già Hargrove, người quản gia, mang nó lên phòng làm việc trên một chiếc khay bạc.
+[2] SRC: 
+[2] OUT: 
+[3] SRC: "From your uncle, sir," he said. "The messenger would not wait for a reply."
+[3] OUT: “Từ chú của ông, thưa ông,” ông nói. "Người đưa tin sẽ không đợi câu trả lời."
+[4] SRC: 
+[4] OUT: 
+[5] SRC: Edmund broke the seal and read in silence. His face went pale. "He's coming here," he said at last. "Tomorrow. With the Duke of Ravensworth."
+[5] OUT: Edmund bóc dấu niêm phong và đọc trong im lặng. Mặt anh tái nhợt đi. “Anh ấy đang tới đây,” cuối cùng anh nói. "Ngày mai. Với Công tước Ravensworth."
+[6] SRC: 
+[6] OUT: 
+[7] SRC: Hargrove's eyebrows rose a fraction of an inch, which, for him, was the equivalent of a scream. "Shall I prepare the east wing, sir?"
+[7] OUT: Lông mày của Hargrove nhướng lên khoảng một inch, đối với anh, điều này tương đương với một tiếng hét. “Tôi chuẩn bị cánh phía đông nhé, thưa ngài?”
+[8] SRC: 
+[8] OUT: 
+[9] SRC: "Prepare everything," Edmund said. "And hide the silver."
+[9] OUT: “Chuẩn bị mọi thứ,” Edmund nói. “Và giấu bạc đi.”
+[10] SRC: 
+[10] OUT: 

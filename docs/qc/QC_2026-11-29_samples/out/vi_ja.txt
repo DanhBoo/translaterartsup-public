@@ -1,0 +1,17 @@
+engine=google detected=vi flags=[] secs=1.1 src_lines=8 out_lines=8
+[1] SRC: Sáng nay, Minh đến trường muộn mười phút.
+[1] OUT: 今朝、ミンは10分遅れて学校に到着しました。
+[2] SRC: 
+[2] OUT: 
+[3] SRC: “Xin lỗi cô, em ngủ quên ạ,” cậu cúi đầu nói với cô giáo chủ nhiệm.
+[3] OUT: 「先生、ごめんなさい、寝坊してしまいました」と頭を下げて担任に言いました。
+[4] SRC: 
+[4] OUT: 
+[5] SRC: Cô Lan chỉ thở dài: “Lần sau đặt hai cái báo thức nhé. Về chỗ đi.”
+[5] OUT: ランさんはため息をつくだけだった。「今度はアラームを 2 つセットしてください。席に戻ってください。」
+[6] SRC: 
+[6] OUT: 
+[7] SRC: Ngồi bàn bên cạnh, Hoa lén chuyền sang một mẩu giấy: “Chiều nay đi ăn chè không?”
+[7] OUT: 隣のテーブルに座ったホアさんは、「今日の午後、お茶を飲みに行きませんか？」とこっそり紙を渡しました。
+[8] SRC: 
+[8] OUT: 

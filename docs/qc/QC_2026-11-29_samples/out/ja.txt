@@ -1,0 +1,15 @@
+engine=google detected=ja flags=[] secs=2.5 src_lines=7 out_lines=7
+[1] SRC: 放課後の図書室には、いつものように誰もいなかった。窓から差し込む夕日が、古い本棚の背表紙をオレンジ色に染めている。桐谷湊は返却された本を棚に戻しながら、小さくあくびをした。
+[1] OUT: Như thường lệ, sau giờ học không có ai ở thư viện. Ánh mặt trời lặn chiếu qua cửa sổ nhuộm màu cam cho những gáy kệ sách cũ. Minato Kiritani khẽ ngáp khi đặt cuốn sách được trả lại lên kệ.
+[2] SRC: 
+[2] OUT: 
+[3] SRC: 「湊くん、まだ残ってたんだ」入口から顔をのぞかせたのは、同じクラスの白石葵だった。「先生に頼まれて、来週の文化祭のポスターを探してるの。どこにあるか知らない？」
+[3] OUT: ``Minato-kun, bạn vẫn ở đây.'' Nhìn ra từ lối vào là Aoi Shiraishi, một bạn học cùng lớp với tôi. "Cô giáo bảo em tìm một tấm áp phích cho lễ hội trường vào tuần tới. Em có biết nó ở đâu không?"
+[4] SRC: 「たぶん準備室の奥だと思う。一緒に探そうか」と湊が言うと、葵は少し驚いたように目を丸くして、それから嬉しそうに笑った。
+[4] OUT: “Tôi nghĩ có lẽ nó ở phía sau phòng chuẩn bị. Chúng ta hãy cùng nhau tìm kiếm nó nhé'' Minato nói, Aoi hơi ngạc nhiên mở to mắt, rồi mỉm cười hạnh phúc.
+[5] SRC: 
+[5] OUT: 
+[6] SRC: 準備室の扉を開けると、埃っぽい空気の中に、見覚えのない木箱がひとつ置かれていた。蓋には「開けるな」と墨で書かれている。「……これ、開けたらまずいやつだよね」と葵がささやいた。湊は答えず、ただ箱の隙間から漏れる淡い光を見つめていた。
+[6] OUT: Khi tôi mở cửa phòng chuẩn bị, có một chiếc hộp gỗ mà tôi không nhận ra trong bầu không khí bụi bặm. Dòng chữ ''Không mở'' được viết bằng mực trên nắp. “…Sẽ tệ lắm nếu cậu mở nó ra,” Aoi thì thầm. Minato không trả lời, chỉ nhìn chằm chằm vào ánh sáng yếu ớt lọt qua khe hở trên hộp.
+[7] SRC: 
+[7] OUT: 

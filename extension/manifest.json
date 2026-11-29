@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "TranslaterArtSup — Dịch web",
+  "short_name": "TranslaterArtSup",
+  "version": "0.1.0",
+  "description": "Dịch web: tự dịch trang (chữ + ảnh truyện) sang ngôn ngữ bạn chọn bằng máy chủ dịch local; bấm nút nổi để bật / tắt.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "TranslaterArtSup",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["common.js", "slices.js", "background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["common.js", "boot.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "permissions": ["activeTab", "storage", "unlimitedStorage", "contextMenus", "scripting", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "<all_urls>"],
+  "commands": {
+    "translate-viewport": {
+      "suggested_key": { "default": "Alt+T" },
+      "description": "Bật / tắt dịch web"
+    },
+    "toggle-auto": {
+      "suggested_key": { "default": "Alt+Y" },
+      "description": "Bật / tắt tự dịch khi dừng cuộn"
+    }
+  },
+  "minimum_chrome_version": "111"
+}

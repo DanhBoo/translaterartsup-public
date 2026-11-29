@@ -1,0 +1,25 @@
+engine=google detected=zh-CN flags=[] secs=1.1 src_lines=12 out_lines=12
+[1] SRC: 长安城外十里，有一座无名小庙。暮色四合时，一个白衣女子撑着油纸伞走进庙门，伞沿还在滴水。
+[1] OUT: Ngoài thành Trường An mười dặm, có một ngôi chùa nhỏ không rõ danh tính. Lúc chạng vạng, một người phụ nữ mặc đồ trắng bước vào cửa chùa cầm một chiếc ô giấy dầu, mép nước vẫn còn nhỏ giọt.
+[2] SRC: 
+[2] OUT: 
+[3] SRC: 庙中早已坐着一个灰袍老僧，正对着一盏孤灯拨弄念珠。他头也不抬，淡淡道：“施主远道而来，所为何事？”
+[3] OUT: Trước một ngọn đèn đơn độc đã có một vị sư già mặc áo xám đang ngồi trong chùa, lần chuỗi tràng hạt. Anh không ngẩng đầu lên, bình tĩnh nói: “Sao người hiến từ xa đến?”
+[4] SRC: 
+[4] OUT: 
+[5] SRC: 女子收起纸伞，抱拳一礼：“在下慕容雪，奉家师之命，前来向大师求取一枚还魂丹。”
+[5] OUT: Nữ nhân thu hồi ô giấy, chắp tay hành lễ: “Ta Mộ Dung Tuyết được chủ nhân sai đến xin chủ nhân một viên thuốc phục sinh.”
+[6] SRC: 
+[6] OUT: 
+[7] SRC: 老僧手中念珠一顿，终于抬眼看她：“还魂丹乃本寺镇寺之宝，贫僧凭什么给你？”
+[7] OUT: Lão hòa thượng cầm tràng hạt trong tay một lúc, cuối cùng ngước mắt lên nhìn nàng: "Thuốc Phục Sinh là bảo vật của ngôi chùa này, tại sao vị hòa thượng tội nghiệp này lại đưa nó cho nàng?"
+[8] SRC: 
+[8] OUT: 
+[9] SRC: 慕容雪从袖中取出一块残破的玉佩，轻轻放在案上：“就凭这个。家师说，大师见了此物，自会明白。”
+[9] OUT: Mộ Dung Tuyết từ trong tay áo lấy ra một mảnh ngọc bội vỡ vụn, nhẹ nhàng đặt lên bàn: "Chính là như vậy, sư phụ nói, chủ nhân nhìn thấy vật này sẽ hiểu."
+[10] SRC: 
+[10] OUT: 
+[11] SRC: 老僧盯着那块玉佩看了许久，忽然长叹一声：“二十年了……她终究还是来讨这笔旧债了。”
+[11] OUT: Lão hòa thượng nhìn chằm chằm vào mặt ngọc hồi lâu, đột nhiên thở dài: "Hai mươi năm... rốt cuộc nàng cũng đến để đòi món nợ cũ này."
+[12] SRC: 
+[12] OUT: 

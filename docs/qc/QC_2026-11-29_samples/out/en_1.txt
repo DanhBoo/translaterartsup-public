@@ -1,0 +1,17 @@
+engine=google detected=en flags=[] secs=1.1 src_lines=8 out_lines=8
+[1] SRC: The dragon's shadow passed over the valley like a slow eclipse. Kaelen Ashford pressed himself against the cold rock and held his breath.
+[1] OUT: Bóng của con rồng lướt qua thung lũng như một nhật thực chậm rãi. Kaelen Ashford ép mình vào tảng đá lạnh lẽo và nín thở.
+[2] SRC: 
+[2] OUT: 
+[3] SRC: "Don't move," whispered Lady Seraphine beside him. Her hand was already on the hilt of her rapier. "It hunts by sound, not sight."
+[3] OUT: “Đừng cử động,” Lady Seraphine thì thầm bên cạnh anh. Tay cô đã đặt sẵn trên chuôi kiếm của mình. “Nó săn mồi bằng âm thanh chứ không phải bằng thị giác.”
+[4] SRC: 
+[4] OUT: 
+[5] SRC: Kaelen nodded, though every muscle in his body screamed at him to run. He had promised the Archmage he would bring her back alive, and he had never broken a promise. Not once in twenty years.
+[5] OUT: Kaelen gật đầu, mặc dù mọi cơ bắp trên cơ thể anh đều kêu gọi anh chạy đi. Anh đã hứa với Archmage rằng anh sẽ mang cô còn sống trở về và anh chưa bao giờ thất hứa. Không một lần trong hai mươi năm.
+[6] SRC: 
+[6] OUT: 
+[7] SRC: When the wingbeats finally faded toward the northern peaks, Seraphine let out a long breath. "Well," she said, with the ghost of a smile, "that was almost exciting."
+[7] OUT: Khi tiếng đập cánh dần dần về phía đỉnh núi phía bắc, Seraphine thở ra một hơi dài. “Chà,” cô nói, kèm theo một nụ cười thoáng qua, “điều đó gần như thú vị.”
+[8] SRC: 
+[8] OUT: 

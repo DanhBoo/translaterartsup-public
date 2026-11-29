@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TAS web-translate harness</title>
+  <style>
+    body { margin: 0; font: 17px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; background: #fafafa; color: #222; }
+    main { max-width: 760px; margin: 0 auto; padding: 16px; }
+    .modal { position: fixed; left: 80px; top: 120px; width: 420px; padding: 16px; background: #fff; border: 1px solid #999; z-index: 50; }
+  </style>
+</head>
+<body>
+<main id="main"></main>
+<script>
+  const q = new URLSearchParams(location.search);
+  window.__TAS_HARNESS__ = { defaults: { webTranslate: true, excludeSites: [] }, detected: q.get('detected') || '' };
+  // ?kind=zh|vi|en|latin  ?lang=xx (thuộc tính <html lang>)  ?pw=1 (có ô mật khẩu)
+  const kind = q.get('kind') || 'zh';
+  if (q.get('lang')) document.documentElement.lang = q.get('lang');
+  const TEXT = {
+    zh: ['第一章 少年林动', '林动站在山门前，看着远处的天玄宗，心中充满了期待。', '他抬头望向天空，乌云正在慢慢聚集，一场暴风雨即将来临。', '夜幕降临，整个城市陷入了一片寂静之中。他慢慢地走在街道上。'],
+    vi: ['Chương một: Thiếu niên Lâm Động', 'Lâm Động đứng trước cổng núi, nhìn Thiên Huyền Tông ở phía xa, trong lòng đầy mong đợi.', 'Anh ngẩng đầu nhìn trời, mây đen đang dần kéo tới và một cơn bão sắp đến gần.', 'Màn đêm buông xuống, cả thành phố chìm trong tĩnh lặng. Anh chậm rãi bước trên phố.'],
+    en: ['Chapter One', 'The village elder raised his staff, and the crowd fell silent at once.', 'The wind howled through the empty streets as night fell over the city.', 'He looked up at the sky while dark clouds slowly gathered above him.'],
+  };
+  TEXT.latin = TEXT.en;
+  const m = document.getElementById('main');
+  (TEXT[kind] || TEXT.zh).forEach((t, i) => { const p = document.createElement('p'); p.id = 'p' + i; p.textContent = t; m.appendChild(p); });
+  const dup = document.createElement('p'); dup.id = 'dup'; dup.textContent = (TEXT[kind] || TEXT.zh)[1]; m.appendChild(dup);   // chuỗi lặp
+  if (q.get('pw')) { const i = document.createElement('input'); i.type = 'password'; i.id = 'pw'; i.setAttribute('aria-label', 'pw'); m.appendChild(i); }
+  window.openModal = (text) => { const d = document.createElement('div'); d.className = 'modal'; d.id = 'modal'; const s = document.createElement('span'); s.textContent = text; d.appendChild(s); document.body.appendChild(d); return true; };
+  window.closeModal = () => { const d = document.getElementById('modal'); if (d) d.remove(); return true; };
+</script>
+<script src="chrome-shim.js"></script>
+<script src="../common.js"></script>
+<script src="../boot.js"></script>
+</body>
+</html>

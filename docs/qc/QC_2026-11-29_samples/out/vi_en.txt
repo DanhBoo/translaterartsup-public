@@ -1,0 +1,17 @@
+engine=google detected=vi flags=[] secs=1.0 src_lines=8 out_lines=8
+[1] SRC: Trời đổ mưa từ chiều. Bà Tư ngồi bên hiên, tay vẫn đều đặn nhặt rau muống.
+[1] OUT: It has been raining since afternoon. Mrs. Tu sat on the porch, still steadily picking water spinach.
+[2] SRC: 
+[2] OUT: 
+[3] SRC: “Thằng Tí đâu rồi?” bà hỏi vọng vào trong nhà.
+[3] OUT: “Where is Ti?” she asked into the house.
+[4] SRC: 
+[4] OUT: 
+[5] SRC: “Dạ, nó ra đồng bắt cá với tụi thằng Tèo rồi, má ơi,” chị Hai đáp.
+[5] OUT: “Yes, he went to the fields to catch fish with the Teo guys, Mom,” Hai replied.
+[6] SRC: 
+[6] OUT: 
+[7] SRC: Bà Tư lắc đầu: “Mưa gió vầy mà còn đi. Lát nó về, con nấu cho nó nồi cháo gừng.”
+[7] OUT: Mrs. Tu shook her head: "You still have to go in this windy and rainy day. When he comes back, I'll cook him a pot of ginger porridge."
+[8] SRC: 
+[8] OUT: 

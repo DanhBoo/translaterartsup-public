@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TAS extension harness</title>
+  <style>
+    body { margin: 0; font: 17px/1.6 "Segoe UI", "Microsoft YaHei", "Yu Gothic", sans-serif; background: #fafafa; color: #222; }
+    main { max-width: 760px; margin: 0 auto; padding: 16px; }
+    img.page { display: block; width: 100%; height: auto; margin: 0; }
+    .bg { height: 300px; background: url(assets/webtoon_zh.png) center top / cover; margin: 16px 0; }
+    .scroller { height: 220px; overflow: auto; border: 1px solid #ccc; padding: 8px; margin: 16px 0; }
+    .card { padding: 10px; background: #fff; border-radius: 8px; margin: 10px 0; }
+    nav a { margin-right: 10px; }
+  </style>
+</head>
+<body>
+<main>
+  <nav><a href="#ch1">第一章</a><a href="#ch2">第二章</a><a href="#about">About</a></nav>
+  <h1 id="ch1">第一章 少年林动</h1>
+  <p>林动站在山门前，看着远处的天玄宗，心中充满了期待。</p>
+  <p>“师兄，我们什么时候出发？”少女轻声问道。</p>
+  <p>This is an English paragraph that should also be translated by the text mode.</p>
+  <p id="links">他喜欢<a href="#">漫画</a>和<b>小说</b>。</p>
+  <p class="card">今日はとても良い天気ですね。先生と一緒に学校へ行きました。</p>
+  <p>Đây là đoạn tiếng Việt, không cần dịch.</p>
+  <p>他抬头望向天空，乌云正在慢慢聚集，一场暴风雨即将来临。</p>
+  <p>彼は窓の外を見ながら、静かにため息をついた。明日はきっと晴れるだろう。</p>
+  <p>The village elder raised his staff, and the crowd fell silent at once.</p>
+  <p>“你到底是谁？”她冷冷地问。那人只是笑了笑，没有回答。</p>
+  <p>The wind howled through the empty streets as night fell over the city.</p>
+  <p><input value="不要翻译输入框" aria-label="input"> <textarea aria-label="ta">不要翻译文本框</textarea></p>
+  <pre><code>const 变量 = "code should be skipped";</code></pre>
+  <div contenteditable="true">可编辑区域不要翻译</div>
+  <p class="notranslate">这段带 notranslate 不要翻译</p>
+  <script>/* 脚本里的中文不应被翻译 */</script>
+  <img class="page" data-asset="webtoon_ja.png" src="assets/webtoon_ja.png" alt="">
+  <h2 id="ch2">第二章 风起云涌</h2>
+  <p>夜幕降临，整个城市陷入了一片寂静之中。他慢慢地走在街道上。</p>
+  <div class="scroller" id="scroller">
+    <p>滚动容器里的第一段文字。</p>
+    <p>滚动容器里的第二段文字，内容很长很长。</p>
+    <p>滚动容器里的第三段文字。</p>
+    <p>滚动容器里的第四段文字。</p>
+    <p>滚动容器里的第五段文字。</p>
+    <p>滚动容器里的第六段文字。</p>
+    <p>滚动容器里的第七段文字。</p>
+    <p>滚动容器里的第八段文字。</p>
+  </div>
+  <img class="page" data-asset="webtoon_zh.png" src="assets/webtoon_zh.png" alt="">
+  <div class="bg" aria-label="background image"></div>
+  <h2 id="about">About</h2>
+  <p>The quick brown fox jumps over the lazy dog. 雨が降りそうです。</p>
+  <p>最后一段：明天见。</p>
+  <div style="height: 600px"></div>
+</main>
+<script>window.__TAS_HARNESS__ = { defaults: { tapMode: 'viewport' } };</script>
+<script src="chrome-shim.js"></script>
+<script src="../common.js"></script>
+<script src="../boot.js"></script>
+</body>
+</html>
