@@ -1,6 +1,6 @@
 # Extension "Dịch web" (Chrome / Edge)
 
-Dịch web như Google Dịch: mở trang nào cũng tự dịch (chữ + ảnh truyện) sang **ngôn ngữ đích** bạn chọn (mặc định tiếng Việt, đổi tuỳ ý). Một nút tròn nổi trên màn hình (kiểu AssistiveTouch của iPhone) để bật / tắt cho trang đang xem.
+Dịch web như Google Dịch: mở trang nào cũng tự dịch (chữ + ảnh truyện) sang **ngôn ngữ đích** bạn chọn (mặc định tiếng Việt, đổi tuỳ ý). Một nút vuông bo góc 44px, mờ trong suốt, nổi trên màn hình (kiểu AssistiveTouch của iPhone; mờ còn 45% sau 3 giây không dùng, rê chuột vào thì rõ lại; đang dịch có vòng cung trắng + "x/N", dịch xong có quầng sáng nhẹ, lỗi có chấm đỏ nhỏ) để bật / tắt cho trang đang xem.
 
 - **Dịch web** (popup, mặc định **bật**): mọi trang bạn mở mà **chưa ở ngôn ngữ đích** được tự dịch. Nguồn tự nhận cho mọi ngôn ngữ máy chủ hỗ trợ. Trang đã ở ngôn ngữ đích thì bỏ qua (nhận bằng `<html lang>`; chữ viết riêng CJK / kana / Hangul / Cyrillic / Thái / Ả Rập; chữ Việt đặc trưng; với trang Latin không khai báo `lang` thì xét trường `detected` của lô dịch đầu tiên — trùng ngôn ngữ đích thì dừng và trả trang về nguyên văn).
 - **Không tự dịch** các trang trong danh sách *Không dịch các trang:* (popup, sửa được; mặc định: `mail.google.com`, `accounts.google.com`, `*.bank`, vài ngân hàng / ví VN, `paypal.com`, `localhost`, `127.0.0.1`), trang đang hiện **ô mật khẩu**, tab nền (chờ tới khi bạn mở tab), trang `chrome://` / trang extension (extension không chạy ở đó). Bấm nút tay vẫn dịch được những trang này.

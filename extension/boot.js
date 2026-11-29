@@ -20,7 +20,7 @@
 
   const LONG_PRESS_MS = 600;
   const DRAG_START_PX = 6;
-  const BTN = 48;                   // cỡ nút (px)
+  const BTN = 44;                   // cỡ nút (px)
   const EDGE = 6;                   // khoảng cách mép khi dính cạnh
   const SITE = location.hostname || 'local';
   const POS_KEY = 'pos:' + SITE;
@@ -33,7 +33,7 @@
   let pos = { side: 'right', y: 0.62 };
   let built = false;
   let press = null;
-  let tipTimer = 0;
+  let tipTimer = 0; let dimTimer = 0;
   let hostEl; let shadow; let wrap; let btn; let core; let tip;
   let engP = null;
   let deciding = false;
@@ -86,28 +86,34 @@
       .wrap.capturing { display: none; }
       [hidden] { display: none !important; }
       .btn {
-        position: fixed; width: ${BTN}px; height: ${BTN}px; border-radius: 50%; pointer-events: auto;
-        background: rgba(28,28,30,.55); box-shadow: 0 2px 10px rgba(0,0,0,.28);
+        position: fixed; width: ${BTN}px; height: ${BTN}px; border-radius: 12px; pointer-events: auto; color: #fff;
+        background: rgba(30,30,30,.55); box-shadow: 0 1px 4px rgba(0,0,0,.2), inset 0 0 0 1px rgba(255,255,255,.16);
         display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none;
-        -webkit-user-select: none; cursor: pointer; opacity: .72; transition: opacity .2s, background .2s;
+        -webkit-user-select: none; cursor: pointer; opacity: 1; transition: opacity .35s, transform .15s;
         -webkit-tap-highlight-color: transparent; outline: none;
       }
-      .btn.anim { transition: left .22s ease-out, top .22s ease-out, opacity .2s, background .2s; }
-      .btn:hover, .btn.drag, .btn.working, .btn.translated, .btn.error { opacity: 1; }
-      .btn:focus-visible { box-shadow: 0 0 0 3px #60a5fa; }
-      .core {
-        width: 30px; height: 30px; border-radius: 50%; background: rgba(255,255,255,.9); color: #1c1c1e;
-        display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700;
-        line-height: 1; transition: background .2s, color .2s;
+      @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+        .btn { background: rgba(30,30,30,.38); -webkit-backdrop-filter: blur(12px) saturate(140%); backdrop-filter: blur(12px) saturate(140%); }
       }
-      .btn.translated { background: rgba(37,99,235,.78); }
-      .btn.translated .core { background: #fff; color: #1d4ed8; }
-      .btn.error { background: rgba(220,38,38,.85); }
-      .btn.error .core { color: #b91c1c; }
-      .ring { position: absolute; inset: 3px; border-radius: 50%; border: 3px solid transparent; pointer-events: none; }
-      .btn.translated .ring { border-color: rgba(255,255,255,.85); }
-      .btn.working .ring { border-color: rgba(255,255,255,.95) rgba(255,255,255,.95) rgba(255,255,255,.2) rgba(255,255,255,.2); animation: spin .8s linear infinite; }
-      .btn.peeking { background: rgba(28,28,30,.8); }
+      .btn.anim { transition: left .22s ease-out, top .22s ease-out, opacity .35s; }
+      .btn.dim { opacity: .45; }
+      .btn.dim:hover, .btn.dim:focus-visible { opacity: 1; }
+      .btn.drag { transition: none; transform: scale(1.06); opacity: 1; }
+      .btn:focus-visible { box-shadow: 0 0 0 2px rgba(255,255,255,.9); }
+      .ring { position: absolute; inset: 22%; border-radius: 50%; border: 2px solid rgba(255,255,255,.6); pointer-events: none; transition: box-shadow .25s; }
+      .core {
+        position: relative; width: 38%; height: 38%; border-radius: 50%; background: rgba(255,255,255,.85); color: transparent;
+        display: flex; align-items: center; justify-content: center; font: 700 10px/1 system-ui, -apple-system, sans-serif;
+        pointer-events: none; overflow: hidden;
+      }
+      .btn.translated .ring { box-shadow: 0 0 10px 1px rgba(255,255,255,.55), inset 0 0 6px rgba(255,255,255,.35); }
+      .btn.working .core { width: 70%; height: 70%; background: transparent; color: #fff; font-size: 11px; }
+      .btn.working .ring { border-color: rgba(255,255,255,.18); }
+      .btn.working::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; border: 2px solid rgba(255,255,255,.95);
+        border-top-color: transparent; border-right-color: transparent; animation: spin .9s linear infinite; pointer-events: none; }
+      .btn.error::before { content: ''; position: absolute; right: -2px; top: -2px; width: 11px; height: 11px; border-radius: 50%;
+        background: #ef4444; box-shadow: 0 0 0 2px rgba(255,255,255,.9); pointer-events: none; }
+      .btn.peeking .ring { border-color: #fff; box-shadow: 0 0 12px 2px rgba(255,255,255,.8); }
       @keyframes spin { to { transform: rotate(360deg); } }
       .tip {
         position: fixed; max-width: 260px; padding: 7px 10px; border-radius: 8px; font-size: 13px; line-height: 1.35;
@@ -157,6 +163,9 @@
     shadow.append(style, wrap);
     Object.assign(I, { shadow, wrap, btn, core, hostEl, setState, showTip, mount });
     bindButton();
+    btn.addEventListener('pointerdown', wake);
+    btn.addEventListener('pointerup', wake);
+    wake();
     window.addEventListener('resize', onResize, { passive: true });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) mount(); });
     applyPos(false);
@@ -191,6 +200,13 @@
     tip.style.top = top + 'px';
   }
 
+  function wake() {
+    if (!built) return;
+    btn.classList.remove('dim');
+    clearTimeout(dimTimer);
+    dimTimer = setTimeout(() => { if (state === 'idle' && !btn.classList.contains('drag')) btn.classList.add('dim'); }, 3000);
+  }
+
   function setState(s, msg) {
     state = s;
     if (!built) return;
@@ -198,6 +214,7 @@
     btn.classList.toggle('translated', s === 'translated');
     btn.classList.toggle('error', s === 'error');
     btn.setAttribute('aria-busy', s === 'working' ? 'true' : 'false');
+    wake();
     if (s === 'error') {
       btn.title = msg || 'Lỗi';
       showTip(msg || 'Lỗi', 'err', 6000);
