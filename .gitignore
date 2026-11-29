@@ -14,3 +14,4 @@ data/models/
 .chrome-debug-profile-h/
 .backup/
 userscript/vendor/ort/
+userscript/*.test.user.js
