@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TranslaterArtSup — Dịch trang & truyện (điện thoại)
 // @namespace    translaterartsup
-// @version      0.1.0
+// @version      0.1.1
 // @description  Dịch chữ trên trang + dịch ảnh truyện (OCR ngay trên điện thoại, onnxruntime-web) sang tiếng Việt. Không cần máy chủ.
 // @author       TranslaterArtSup
 // @match        http://*/*
@@ -1077,7 +1077,7 @@ function createTranslator(env) {
 
 // ---- core.js ----
 /* TranslaterArtSup mobile — hạ tầng: GM wrapper, cài đặt, IndexedDB, tải model / dữ liệu từ CDN, OCR host (Web Worker -> luồng chính). */
-const TAS_VERSION = '0.1.0';
+const TAS_VERSION = '0.1.1';
 // Repo công khai; build.mjs --ref <tag> ghi @<tag> thay @main (jsDelivr cache @main tới ~12 h). Đổi tay: Cài đặt > Nâng cao > Nguồn.
 const CDN_BASE_DEFAULT = 'https://cdn.jsdelivr.net/gh/DanhBoo/translaterartsup-public@main/userscript/';
 const ORT_BASE_DEFAULT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
@@ -1085,6 +1085,7 @@ const DATA_VERSION = 'd1';
 const MODEL_VERSION = 'm1';
 
 const DEFAULTS = {
+  source: 'auto',              // ngôn ngữ nguồn của chữ trang; 'auto' = tự phát hiện
   target: 'vi',
   engine: 'google',
   ocrLang: 'auto',
@@ -1599,6 +1600,7 @@ const UI = (() => {
     sheetEl = h('div', { class: 'sheet' },
       h('h2', { text: 'Dịch trang — TranslaterArtSup' }),
       h('div', { class: 'sub', text: `v${TAS_VERSION} · ${info.mode ? 'OCR: ' + info.mode : 'OCR chưa nạp'}${info.engine ? ' · ' + info.engine : ''}` }),
+      sel('source', 'Dịch từ', [['auto', 'Tự phát hiện ngôn ngữ'], ...LANG_NAMES]),
       sel('target', 'Dịch sang', LANG_NAMES),
       sw('webTranslate', 'Dịch web', 'Tự dịch chữ trang khi không phải ngôn ngữ đích'),
       sw('imageMode', 'Dịch cả ảnh truyện khi bấm nút', 'Đọc chữ trong ảnh bằng OCR ngay trên điện thoại'),
@@ -1669,7 +1671,7 @@ const TCache = {
 
 function trOpts(extra) {
   const s = Settings.v;
-  return Object.assign({ target: s.target, engine: s.engine, glossary: s.glossary, source: 'auto', autoNames: true }, extra || {});
+  return Object.assign({ target: s.target, engine: s.engine, glossary: s.glossary, source: s.source || 'auto', autoNames: true }, extra || {});
 }
 
 // ===================================================================== chữ trên trang

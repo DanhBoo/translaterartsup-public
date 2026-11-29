@@ -1,5 +1,5 @@
 /* TranslaterArtSup mobile — hạ tầng: GM wrapper, cài đặt, IndexedDB, tải model / dữ liệu từ CDN, OCR host (Web Worker -> luồng chính). */
-const TAS_VERSION = '0.1.0';
+const TAS_VERSION = '0.1.1';
 // Repo công khai; build.mjs --ref <tag> ghi @<tag> thay @main (jsDelivr cache @main tới ~12 h). Đổi tay: Cài đặt > Nâng cao > Nguồn.
 const CDN_BASE_DEFAULT = 'https://cdn.jsdelivr.net/gh/DanhBoo/translaterartsup-public@main/userscript/';
 const ORT_BASE_DEFAULT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
@@ -7,6 +7,7 @@ const DATA_VERSION = 'd1';
 const MODEL_VERSION = 'm1';
 
 const DEFAULTS = {
+  source: 'auto',              // ngôn ngữ nguồn của chữ trang; 'auto' = tự phát hiện
   target: 'vi',
   engine: 'google',
   ocrLang: 'auto',

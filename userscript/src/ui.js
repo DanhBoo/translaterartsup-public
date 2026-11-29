@@ -193,6 +193,7 @@ const UI = (() => {
     sheetEl = h('div', { class: 'sheet' },
       h('h2', { text: 'Dịch trang — TranslaterArtSup' }),
       h('div', { class: 'sub', text: `v${TAS_VERSION} · ${info.mode ? 'OCR: ' + info.mode : 'OCR chưa nạp'}${info.engine ? ' · ' + info.engine : ''}` }),
+      sel('source', 'Dịch từ', [['auto', 'Tự phát hiện ngôn ngữ'], ...LANG_NAMES]),
       sel('target', 'Dịch sang', LANG_NAMES),
       sw('webTranslate', 'Dịch web', 'Tự dịch chữ trang khi không phải ngôn ngữ đích'),
       sw('imageMode', 'Dịch cả ảnh truyện khi bấm nút', 'Đọc chữ trong ảnh bằng OCR ngay trên điện thoại'),

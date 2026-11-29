@@ -34,7 +34,7 @@ const TCache = {
 
 function trOpts(extra) {
   const s = Settings.v;
-  return Object.assign({ target: s.target, engine: s.engine, glossary: s.glossary, source: 'auto', autoNames: true }, extra || {});
+  return Object.assign({ target: s.target, engine: s.engine, glossary: s.glossary, source: s.source || 'auto', autoNames: true }, extra || {});
 }
 
 // ===================================================================== chữ trên trang
