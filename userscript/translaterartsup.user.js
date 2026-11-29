@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TranslaterArtSup — Dịch trang & truyện (điện thoại)
 // @namespace    translaterartsup
-// @version      0.1.1
+// @version      0.1.2
 // @description  Dịch chữ trên trang + dịch ảnh truyện (OCR ngay trên điện thoại, onnxruntime-web) sang tiếng Việt. Không cần máy chủ.
 // @author       TranslaterArtSup
 // @match        http://*/*
@@ -1077,7 +1077,8 @@ function createTranslator(env) {
 
 // ---- core.js ----
 /* TranslaterArtSup mobile — hạ tầng: GM wrapper, cài đặt, IndexedDB, tải model / dữ liệu từ CDN, OCR host (Web Worker -> luồng chính). */
-const TAS_VERSION = '0.1.1';
+const TAS_VERSION = '0.1.2';
+const UPDATE_URL = 'https://raw.githubusercontent.com/DanhBoo/translaterartsup-public/main/userscript/translaterartsup.user.js';
 // Repo công khai; build.mjs --ref <tag> ghi @<tag> thay @main (jsDelivr cache @main tới ~12 h). Đổi tay: Cài đặt > Nâng cao > Nguồn.
 const CDN_BASE_DEFAULT = 'https://cdn.jsdelivr.net/gh/DanhBoo/translaterartsup-public@main/userscript/';
 const ORT_BASE_DEFAULT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
@@ -1595,6 +1596,18 @@ const UI = (() => {
     cdn.addEventListener('change', () => Settings.save({ cdnBase: cdn.value.trim() }));
     const clearBtn = h('button', { class: 'b', text: 'Xoá bộ nhớ dịch' });
     clearBtn.addEventListener('click', async () => { clearBtn.textContent = 'Đang xoá…'; clearBtn.textContent = await cb.clear(); });
+    const updBtn = h('button', { class: 'b', text: 'Kiểm tra cập nhật' });
+    updBtn.addEventListener('click', async () => {
+      if (updBtn.dataset.url) { window.open(updBtn.dataset.url, '_blank'); return; }
+      updBtn.textContent = 'Đang kiểm…';
+      try {
+        const r = await gmHttp({ url: UPDATE_URL + '?t=' + Date.now(), timeout: 15000 });
+        const m = /@version\s+([\d.]+)/.exec(r.text || '');
+        const newer = m && m[1].split('.').map(Number).reduce((acc, n, i) => acc || Math.sign(n - (TAS_VERSION.split('.').map(Number)[i] || 0)), 0) > 0;
+        if (newer) { updBtn.dataset.url = UPDATE_URL; updBtn.textContent = `Có bản ${m[1]} — bấm để cập nhật`; updBtn.classList.add('pri'); }
+        else updBtn.textContent = `Đã là bản mới nhất (v${TAS_VERSION})`;
+      } catch (e) { updBtn.textContent = 'Không kiểm được — thử lại'; }
+    });
     const imgBtn = h('button', { class: 'b pri', text: 'Dịch ảnh truyện trên trang này' });
     imgBtn.addEventListener('click', () => { closeSheet(); cb.imagesNow(); });
     sheetEl = h('div', { class: 'sheet' },
@@ -1611,7 +1624,7 @@ const UI = (() => {
       sel('maxSide', 'Chất lượng OCR', [['960', 'Nhanh (960 px)'], ['1280', 'Cân bằng (1280 px)'], ['1600', 'Chính xác (1600 px)']]),
       h('div', { class: 'row' }, h('div', { class: 'lbl', text: 'Độ đục khung dịch' }), op),
       h('div', { class: 'block' }, h('div', { class: 'lbl' }, 'Không tự dịch các trang', h('small', { text: 'Mỗi dòng một tên miền. Bấm nút tay vẫn dùng được.' })), ex),
-      h('div', { class: 'btns' }, imgBtn, clearBtn),
+      h('div', { class: 'btns' }, imgBtn, clearBtn, updBtn),
       h('details', {}, h('summary', { text: 'Nâng cao' }),
         sw('noWorker', 'OCR trên luồng chính', 'Chỉ bật nếu trang chặn Web Worker (OCR sẽ làm trang giật hơn)'),
         h('div', { class: 'block' }, h('div', { class: 'lbl' }, 'Nguồn model & dữ liệu', h('small', { text: 'Thư mục chứa models/ và data/ (mặc định jsDelivr từ kho GitHub). Đổi rồi tải lại trang.' })), cdn)),

@@ -18,7 +18,7 @@ body = body.replace("'https://cdn.jsdelivr.net/gh/OWNER/REPO@main/userscript/'",
 const header = `// ==UserScript==
 // @name         TranslaterArtSup — Dịch trang & truyện (điện thoại)
 // @namespace    translaterartsup
-// @version      0.1.1
+// @version      0.1.2
 // @description  Dịch chữ trên trang + dịch ảnh truyện (OCR ngay trên điện thoại, onnxruntime-web) sang tiếng Việt. Không cần máy chủ.
 // @author       TranslaterArtSup
 // @match        http://*/*
