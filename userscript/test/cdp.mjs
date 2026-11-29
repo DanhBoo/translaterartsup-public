@@ -35,8 +35,8 @@ export class Cdp {
   }
   on(f) { this.ev.push(f); }
   send(method, params = {}) { return new Promise((res, rej) => { const id = ++this.id; this.cb.set(id, { res, rej }); this.ws.send(JSON.stringify({ id, method, params })); }); }
-  async eval(expr, awaitPromise = true) {
-    const r = await this.send('Runtime.evaluate', { expression: expr, awaitPromise, returnByValue: true });
+  async eval(expr, awaitPromise = true, contextId = undefined) {
+    const r = await this.send('Runtime.evaluate', Object.assign({ expression: expr, awaitPromise, returnByValue: true }, contextId ? { contextId } : {}));
     if (r.exceptionDetails) throw new Error('eval: ' + ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || JSON.stringify(r.exceptionDetails)));
     return r.result.value;
   }
@@ -63,18 +63,18 @@ export function attachGmBinding(cdp, log = () => {}) {
       if (q.rt) payload.b64 = buf.toString('base64'); else payload.text = buf.toString('utf8');
       log(`gm ${q.method} ${q.url.slice(0, 90)} -> ${r.status} ${buf.length}B`);
     } catch (e) { payload = { error: String((e && e.message) || e) }; log('gm ERR ' + q.url.slice(0, 80) + ' ' + payload.error); }
-    cdp.send('Runtime.evaluate', { expression: `window.__gmResp(${q.id}, ${JSON.stringify(payload)})` }).catch(() => {});
+    cdp.send('Runtime.evaluate', { expression: `window.__gmResp(${q.id}, ${JSON.stringify(payload)})`, contextId: m.params.executionContextId }).catch(() => {});
   });
 }
 
-export function staticServer(port, routes) {
+export function staticServer(port, routes, headersFor = () => ({})) {
   const mime = { '.html': 'text/html; charset=utf-8', '.png': 'image/png', '.js': 'text/javascript', '.jpg': 'image/jpeg' };
   const srv = http.createServer((req, res) => {
     const u = decodeURIComponent(req.url.split('?')[0]);
     for (const [prefix, dir] of routes) {
       if (u.startsWith(prefix)) {
         const f = path.join(dir, u.slice(prefix.length) || 'index.html');
-        if (fs.existsSync(f) && fs.statSync(f).isFile()) { res.writeHead(200, { 'Content-Type': mime[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(res); return; }
+        if (fs.existsSync(f) && fs.statSync(f).isFile()) { res.writeHead(200, Object.assign({ 'Content-Type': mime[path.extname(f)] || 'application/octet-stream' }, headersFor(u))); fs.createReadStream(f).pipe(res); return; }
       }
     }
     res.writeHead(404); res.end('nf');

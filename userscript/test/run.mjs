@@ -1,4 +1,7 @@
-// Chạy: node test/run.mjs <fixtures|text|auto|live> [url] [--cpu 4] [--mobile] [--name x] [--secs 120] [--settings '{"ocrLang":"ko"}']
+// Chạy: node test/run.mjs <fixtures|text|ui|dismiss|auto|csp|mixed|live> [url] [--cpu 4] [--mobile] [--world isolated] [--name x] [--secs 120] [--settings '{"ocrLang":"ko"}']
+//   csp: trang có CSP script-src 'self' 'wasm-unsafe-eval' (không blob:, worker-src 'self'); --csp nowasm bỏ 'wasm-unsafe-eval'. mixed: trang ja/zh/ko lẫn nhau, ocrLang auto.
+//   --world <tên>: nạp shim + userscript vào isolated world (giống content script của Violentmonkey) thay vì main world.
+// Cần: node build.mjs --test (translaterartsup.test.user.js). TAS_PORT = cổng Chrome (>= 9370).
 // Cần: python test/serve.py 8837 . (model + dữ liệu) đang chạy và translaterartsup.user.js đã build.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,14 +20,18 @@ const shotDir = path.join(root, 'docs', 'qc', 'screens');
 const scratch = process.env.TAS_SCRATCH || path.join(os.tmpdir(), 'tas-t19');
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
-const userscript = fs.readFileSync(path.join(here, '..', 'translaterartsup.user.js'), 'utf8');
+const userscript = fs.readFileSync(flag('script', '') && flag('script', '') !== true ? flag('script', '') : path.join(here, '..', 'translaterartsup.test.user.js'), 'utf8');   // --script <file>: nạp bản khác (vd. bản cũ để chụp ảnh trước/sau)
+const world = flag('world', '') === true ? 'tas_isolated' : flag('world', '');
+const cspKind = flag('csp', 'strict');
 const shim = fs.readFileSync(path.join(here, 'shim.js'), 'utf8');
 const extraSettings = flag('settings', '{}') === true ? {} : JSON.parse(flag('settings', '{}'));
 const preset = {
-  settings: JSON.stringify({ cdnBase: 'http://127.0.0.1:8837/', ortBase: 'http://127.0.0.1:8837/vendor/ort/', excludeSites: [], webTranslate: mode === 'auto', ...extraSettings }),
+  settings: JSON.stringify({ cdnBase: 'http://127.0.0.1:8837/', ortBase: 'http://127.0.0.1:8837/vendor/ort/', excludeSites: [], excludeBuiltin: false, webTranslate: mode === 'auto', ...extraSettings }),
 };
 
-const pageSrv = await staticServer(8838, [['/fixtures/', path.join(root, 'tests', 'fixtures')], ['/', path.join(here, 'pages')]]);
+const CSP = { strict: "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'", nowasm: "script-src 'self'; worker-src 'self'; object-src 'none'" };
+const pageSrv = await staticServer(8838, [['/fixtures/', path.join(root, 'tests', 'fixtures')], ['/csp/', path.join(here, 'pages')], ['/', path.join(here, 'pages')]],
+  (u) => (u.startsWith('/csp/') ? { 'Content-Security-Policy': CSP[cspKind] || CSP.strict } : {}));
 if (!process.env.TAS_KEEP) fs.rmSync(path.join(scratch, 'profile'), { recursive: true, force: true });
 const chrome = await launch(path.join(scratch, 'profile'));
 const tab = await newTab('about:blank');
@@ -38,6 +45,8 @@ cdp.on((m) => {
     if (/TAS/.test(txt)) log('console', m.params.type, txt.slice(0, 300));
   }
 });
+let ctxId = 0;
+cdp.on((m) => { if (m.method === 'Runtime.executionContextCreated' && world && m.params.context.name === world) ctxId = m.params.context.id; });
 await cdp.send('Page.enable'); await cdp.send('Runtime.enable');
 await cdp.send('Runtime.addBinding', { name: '__gmFetch' });
 attachGmBinding(cdp, process.env.TAS_GMLOG ? log : () => {});
@@ -47,10 +56,11 @@ if (mobile) {
   await cdp.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1' });
 }
 if (cpu > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu });
-await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__TAS_PRESET__ = ${JSON.stringify(preset)};\n${shim}\n` });
-await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: userscript });
+const wo = world ? { worldName: world } : {};
+await cdp.send('Page.addScriptToEvaluateOnNewDocument', Object.assign({ source: `window.__TAS_PRESET__ = ${JSON.stringify(preset)};\n${shim}\n` }, wo));
+await cdp.send('Page.addScriptToEvaluateOnNewDocument', Object.assign({ source: userscript }, wo));
 
-const H = (expr) => cdp.eval(`(() => { const A = window.__TAS_HARNESS__.api; return (${expr}); })()`);
+const H = (expr) => cdp.eval(`(() => { const A = window.__TAS_HARNESS__.api; return (${expr}); })()`, true, world ? ctxId : undefined);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(expr, ms, label) {
   const t0 = Date.now();
@@ -110,6 +120,52 @@ try {
     const after = await cdp.eval('document.body.innerText');
     result.restoreExact = before === after;
     result.input = await cdp.eval('document.querySelector("input").value + "|" + document.querySelector("code").textContent + "|" + document.querySelector(".notranslate").textContent');
+  } else if (mode === 'csp' || mode === 'mixed') {
+    const page = mode === 'csp' ? 'http://127.0.0.1:8838/csp/comic.html' : 'http://127.0.0.1:8838/mixed.html';
+    await goto(page);
+    result.csp = mode === 'csp' ? CSP[cspKind] : undefined;
+    result.blobProbe = await cdp.eval(`(async () => { try { const u = URL.createObjectURL(new Blob(['1'], { type: 'text/javascript' })); await import(u); return 'blob import OK'; } catch (e) { return 'blob import BLOCKED: ' + e.message; } })()`);
+    const t0 = Date.now();
+    await tapFab();
+    try {
+      await waitFor('A.Imgs.active && A.Imgs.counts().total >= 4 && A.Imgs.counts().done + A.Imgs.counts().err === A.Imgs.counts().total', 900000, 'ảnh xong');
+    } catch (e) { result.waitError = String(e.message); }
+    result.totalMs = Date.now() - t0;
+    result.items = await H('[...A.Imgs.items.values()].map((it) => ({ src: it.src.split("/").pop(), status: it.status, err: it.err, langs: it.langs, sl: it.sl, blocks: it.all.filter((b) => b.tr).map((b) => ({ text: b.text, tr: b.tr, score: b.score })) }))');
+    result.ocrMode = await H('A.Ocr.mode');
+    if (mode === 'mixed') {
+      const by = Object.fromEntries(result.items.map((i) => [i.src, i]));
+      const txt = (n) => (by[n] ? by[n].blocks.map((b) => b.text).join('') : '');
+      const hangul = (t) => (t.match(/[가-힣]/g) || []).length, han = (t) => (t.match(/[぀-ヿ㐀-鿿]/g) || []).length;
+      result.checks = {
+        ko_bubbles_hangul: hangul(txt('ko_bubbles.png')) >= 5,
+        ko_strip_hangul: hangul(txt('ko_strip.png')) >= 5,
+        ja_manga_cjk_no_hangul: han(txt('ocr_ja_manga.png')) >= 5 && hangul(txt('ocr_ja_manga.png')) === 0,
+        zh_cjk_no_hangul: han(txt('ocr_zh.png')) >= 5 && hangul(txt('ocr_zh.png')) === 0,
+        ja_h_cjk_no_hangul: han(txt('ocr_ja_h.png')) >= 5 && hangul(txt('ocr_ja_h.png')) === 0,
+      };
+      result.allOk = Object.values(result.checks).every(Boolean);
+    }
+  } else if (mode === 'button') {
+    // Chụp nút nổi trên nền trắng / đen ở 5 trạng thái. --tag before|after đặt tên file: docs/qc/screens/button-<tag>-<nền>-<trạng thái>.png
+    const tag = String(flag('tag', 'after'));
+    for (const bg of ['white', 'black']) {
+      await goto(`http://127.0.0.1:8838/${bg}.html`);
+      const clip = async (name) => {
+        const [x, y, w, hh] = await H('(() => { const b = A.UI.el().fab.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()');
+        const r = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { x: Math.max(0, x - 26), y: Math.max(0, y - 34), width: w + 52, height: hh + 60, scale: 3 } });
+        fs.mkdirSync(shotDir, { recursive: true });
+        fs.writeFileSync(path.join(shotDir, `button-${tag}-${bg}-${name}.png`), Buffer.from(r.data, 'base64'));
+      };
+      await sleep(300);
+      await clip('idle');
+      await H("(A.UI.setState('working', '7/12'), 1)"); await sleep(350); await clip('working');
+      await H("(A.UI.setState('translated', ''), 1)"); await sleep(350); await clip('translated');
+      await H("(A.UI.setState('error', '!'), 1)"); await sleep(350); await clip('error');
+      await H("(A.UI.setState('translated', ''), 1)");
+      await sleep(3600); await clip('dim');
+    }
+    result.saved = fs.readdirSync(shotDir).filter((f) => f.startsWith(`button-${tag}-`));
   } else if (mode === 'ui') {
     await goto('http://127.0.0.1:8838/text.html');
     const before = await cdp.eval('document.body.innerText');
@@ -218,7 +274,7 @@ try {
       await sleep(5000);
       const c = await H('A.Imgs.counts()').catch(() => null);
       log('tiến độ', JSON.stringify(c));
-      if (c && c.total && c.done === c.total) break;
+      if (c && c.total && c.done + c.err === c.total) break;
     }
     result.totalMs = Date.now() - t0;
     result.counts = await H('A.Imgs.counts()');

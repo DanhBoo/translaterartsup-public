@@ -4,9 +4,10 @@
  * lẫn trên luồng chính.
  *
  * Engine API (async):
- *   init({det: ArrayBuffer})                      nạp model phát hiện
+ *   init({det: ArrayBuffer, yieldMain?: bool})    nạp model phát hiện (yieldMain: chạy trên luồng chính -> nhường luồng giữa các bước)
  *   addRec(name, ArrayBuffer, dictText)           name = 'ch' | 'ko'
- *   run({rgba: Uint8ClampedArray, w, h, lang, maxSide}) -> {blocks:[{text,bbox:[x,y,w,h],vertical,score}], used:'ch'|'ko', ms:{det,rec}}
+ *   run({rgba: Uint8ClampedArray, w, h, lang, hint, maxSide}) -> {blocks:[{text,bbox:[x,y,w,h],vertical,score}], used:'ch'|'ko', avg, ms:{det,rec}}
+ *     lang 'auto': thử model theo `hint` ('ko' | 'ch' | ''), kết quả kém (điểm thấp / sai hệ chữ) thì thử model còn lại; cần model chưa nạp -> {need:'ko'|'ch'}.
  */
 function createOcrEngine(ort) {
   'use strict';
@@ -16,6 +17,8 @@ function createOcrEngine(ort) {
   const MAX_BOXES = 120;
   let detSess = null;
   const recs = {};            // name -> {sess, dict}
+  let yieldFn = null;         // luồng chính: nhường giữa các bước để trang còn cuộn được
+  let BATCH = 6;
 
   async function mkSession(buf) {
     return ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
@@ -61,7 +64,9 @@ function createOcrEngine(ort) {
     const nh = Math.max(32, Math.round((H * s) / 32) * 32);
     const data = new Float32Array(3 * nw * nh);
     blit(rgba, W, H, 0, 0, W, H, nw, nh, data, nw, 0, DET_MEAN, DET_STD);
+    if (yieldFn) await yieldFn();
     const out = await detSess.run({ [detSess.inputNames[0]]: new ort.Tensor('float32', data, [1, 3, nh, nw]) });
+    if (yieldFn) await yieldFn();
     const prob = out[detSess.outputNames[0]].data;
     const dims = out[detSess.outputNames[0]].dims;
     const ph = dims[dims.length - 2], pw = dims[dims.length - 1];
@@ -122,7 +127,6 @@ function createOcrEngine(ort) {
     const order = lines.map((_, i) => i).sort((a, b) => inputs[a].w - inputs[b].w);
     const MEAN = [0.5, 0.5, 0.5], STD = [0.5, 0.5, 0.5];
     const dict = rec.dict;
-    const BATCH = 6;
     for (let s = 0; s < order.length; s += BATCH) {
       const grp = order.slice(s, s + BATCH);
       const maxW = Math.max(...grp.map((i) => inputs[i].w));
@@ -145,6 +149,7 @@ function createOcrEngine(ort) {
           }
         }
       });
+      if (yieldFn) await yieldFn();
       const out = await rec.sess.run({ [rec.sess.inputNames[0]]: new ort.Tensor('float32', data, [grp.length, 3, REC_H, maxW]) });
       const o = out[rec.sess.outputNames[0]];
       const T = o.dims[1], C = o.dims[2];
@@ -300,10 +305,20 @@ function createOcrEngine(ort) {
     return n ? s / n : 0;
   }
 
+  function quality(lines) {
+    let q = 0;
+    for (const l of lines) if (l.score >= MIN_SCORE) q += [...l.text].length * l.score;
+    return q;
+  }
+
   async function ensureRec(name) { if (!recs[name]) throw new Error('chưa nạp model nhận dạng ' + name); return recs[name]; }
 
   return {
-    async init(o) { detSess = await mkSession(o.det); return true; },
+    async init(o) {
+      if (o.yieldMain) { yieldFn = () => new Promise((r) => setTimeout(r, 0)); BATCH = 3; }
+      detSess = await mkSession(o.det);
+      return true;
+    },
     async addRec(name, buf, dictText) {
       const dict = dictText.split(/\r?\n/);
       if (dict.length && dict[dict.length - 1] === '') dict.pop();
@@ -319,19 +334,36 @@ function createOcrEngine(ort) {
       const boxes = await detect(rgba, W, H, o.maxSide || 1280);
       const t1 = Date.now();
       const allowVert = lang !== 'ko' && lang !== 'en';
-      const mk = () => boxes.map((b) => {
+      const mk = (vertOk) => boxes.map((b) => {
         const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
-        return { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, text: '', score: 0, vertical: orient(bw, bh), cells: allowVert && bh >= 1.8 * bw && bh >= 40 };
+        return { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, text: '', score: 0, vertical: orient(bw, bh), cells: vertOk && bh >= 1.8 * bw && bh >= 40 };
       });
-      let used = lang === 'ko' ? 'ko' : 'ch';
-      let lines = mk();
-      if (lines.length) {
-        await recognize(await ensureRec(used), rgba, W, H, lines);
-        if (lang === 'auto' && !recs.ko && lines.length >= 2 && avgScore(lines) < 0.75) return { needKo: true };
-        if (lang === 'auto' && recs.ko && avgScore(lines) < 0.8) {
-          const alt = mk();
-          await recognize(recs.ko, rgba, W, H, alt);
-          if (avgScore(alt) > avgScore(lines) + 0.03) { lines = alt; used = 'ko'; }
+      const joined = (ls) => ls.filter((l) => l.score >= MIN_SCORE).map((l) => l.text).join('');
+      let used = 'ch', lines;
+      if (lang !== 'auto') {
+        used = lang === 'ko' ? 'ko' : 'ch';
+        lines = mk(allowVert);
+        if (lines.length) await recognize(await ensureRec(used), rgba, W, H, lines);
+      } else {
+        // Chọn theo từng lát: thử model theo gợi ý; kém (điểm thấp / sai hệ chữ) thì thử model còn lại, lấy bên tốt hơn.
+        const first = o.hint === 'ko' ? 'ko' : 'ch', other = first === 'ko' ? 'ch' : 'ko';
+        used = first;
+        lines = mk(true);
+        if (lines.length) {
+          await recognize(await ensureRec(first), rgba, W, H, lines);
+          const txt = joined(lines);
+          const chars = [...txt].length;
+          const mismatch = first === 'ko' ? (chars >= 2 && hangulRatio(txt) < 0.5) : (chars >= 4 && hangulRatio(txt) > 0.6);
+          const poor = avgScore(lines) < (first === 'ko' ? 0.8 : 0.75) || mismatch;
+          if (poor && (lines.length >= 2 || mismatch)) {
+            if (!recs[other]) return { need: other };
+            const alt = mk(true);
+            await recognize(recs[other], rgba, W, H, alt);
+            const altTxt = joined(alt);
+            const altOk = other === 'ko' ? hangulRatio(altTxt) >= 0.5 || !altTxt : true;
+            // sai hệ chữ (ko đọc ra ít Hangul / ch đọc ra toàn Hangul) mà model kia đọc được lượng chữ tương đương -> theo model kia (điểm trung bình của model sai hệ chữ vẫn cao giả)
+            if (altOk && (avgScore(alt) > avgScore(lines) + 0.03 || (mismatch && quality(alt) > quality(lines) * 0.8))) { lines = alt; used = other; }
+          }
         }
       }
       const t2 = Date.now();
@@ -351,7 +383,7 @@ function createOcrEngine(ort) {
         const x1 = Math.min(W, Math.round(b.box[2])), y1 = Math.min(H, Math.round(b.box[3]));
         return { text: b.text, bbox: [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)], vertical: b.vertical, score: Math.round(b.score * 1000) / 1000 };
       });
-      return { nb: boxes.length, blocks: res, used, ms: { det: t1 - t0, rec: t2 - t1 } };
+      return { nb: boxes.length, blocks: res, used, avg: Math.round(avgScore(lines.filter((l) => l.text && l.score >= MIN_SCORE)) * 1000) / 1000, ms: { det: t1 - t0, rec: t2 - t1 } };
     },
   };
 }

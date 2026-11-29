@@ -7,9 +7,11 @@ const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', '
   'IFRAME', 'OBJECT', 'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const Tr = createTranslator({ http: gmHttp, loadData });
+// Dịch chữ: không cookie (anonymous) để Google/Microsoft không gắn chữ với tài khoản đang đăng nhập; không gửi Referer.
+const Tr = createTranslator({ http: (o) => gmHttp(Object.assign({ anonymous: true }, o)), loadData });
 
 // ===================================================================== bộ nhớ dịch chữ
+const MEM_MAX = 6000;
 const TCache = {
   mem: new Map(),
   key(t) { const s = Settings.v; return hash53(`${s.engine}|${s.target}|${s.glossary}|${t}`); },
@@ -18,15 +20,22 @@ const TCache = {
     await Promise.all(texts.map(async (t, i) => {
       const k = this.key(t);
       let v = this.mem.get(k);
-      if (v === undefined) { v = await IDB.get('txt', k); if (typeof v === 'string') this.mem.set(k, v); else v = undefined; }
+      if (v === undefined) {
+        const r = await IDB.get('txt', k);
+        v = typeof r === 'string' ? r : (r && typeof r.t === 'string' ? r.t : undefined);   // bản cũ lưu chuỗi trần
+        if (v !== undefined) this.memSet(k, v);
+      }
       out[i] = v;
     }));
     return out;
   },
+  memSet(k, v) {
+    this.mem.delete(k); this.mem.set(k, v);                         // LRU: mục mới ở cuối
+    while (this.mem.size > MEM_MAX) this.mem.delete(this.mem.keys().next().value);
+  },
   put(pairs) {
-    const rows = [];
-    for (const [t, tr] of pairs) { const k = this.key(t); this.mem.set(k, tr); rows.push([k, tr]); }
-    if (this.mem.size > 6000) this.mem.delete(this.mem.keys().next().value);
+    const rows = [], ts = Date.now();
+    for (const [t, tr] of pairs) { const k = this.key(t); this.memSet(k, tr); rows.push([k, { t: tr, ts }]); }
     return IDB.setMany('txt', rows);
   },
   clearMem() { this.mem.clear(); },
@@ -51,6 +60,9 @@ const TextTr = (() => {
   let active = false;
   let peeking = false;
   const blockCache = new WeakMap();
+  const hiddenBy = new Map();         // phần tử cha đang ẩn/không có khung -> các node chữ chờ hiện (IntersectionObserver, không quét định kỳ)
+  const hideCount = new WeakMap();
+  let io = null, moreTimer = 0;
   const churn = new WeakMap();
   const own = (n) => { const e = entries.get(n); return !!e && n.data === e.translated; };
 
@@ -63,6 +75,26 @@ const TextTr = (() => {
       if (n.tagName === 'BODY') break;
     }
     return false;
+  }
+
+  function watchHidden(n, parent) {
+    if (!io) return;
+    const c = (hideCount.get(n) || 0) + 1; hideCount.set(n, c);
+    if (c > 3) return;
+    let set = hiddenBy.get(parent);
+    if (!set) { set = new Set(); hiddenBy.set(parent, set); io.observe(parent); }
+    if (set.size < 60) set.add(n);
+  }
+  function onIntersect(entries) {
+    let any = false;
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const set = hiddenBy.get(e.target);
+      if (!set) continue;
+      hiddenBy.delete(e.target); io.unobserve(e.target);
+      for (const n of set) if (n.isConnected && !own(n) && pend.size < 300) { pend.add(n); any = true; }
+    }
+    if (any) schedFlush();
   }
 
   function collect(roots, max) {
@@ -84,11 +116,11 @@ const TextTr = (() => {
       if (sk) return;
       range.selectNodeContents(n);
       const rs = range.getClientRects();
-      if (!rs.length) return;
+      if (!rs.length) { watchHidden(n, parent); return; }
       const r = rs[0];
-      if (r.width <= 0 || r.height <= 0) return;
+      if (r.width <= 0 || r.height <= 0) { watchHidden(n, parent); return; }
       const cs = getComputedStyle(parent);
-      if (cs.visibility === 'hidden' || cs.display === 'none') return;
+      if (cs.visibility === 'hidden' || cs.display === 'none') { watchHidden(n, parent); return; }
       const lead = raw.match(/^\s*/)[0];
       const mid = r.top + r.height / 2;
       const dist = mid < 0 ? -mid * 1.6 : (mid > H ? mid - H : 0);   // gần khung nhìn trước; phía trên xa hơn một chút
@@ -181,6 +213,7 @@ const TextTr = (() => {
   /** Quét + dịch. roots: danh sách node cần xét (mặc định cả body). Gần khung nhìn trước, rồi cả trang. */
   async function tick(roots) {
     if (!active || peeking || running || Date.now() < backoff) return;
+    if (Ctl.autoStarted && Ctl.passwordVisible()) { Ctl.stop(false); return; }   // trang đăng nhập hiện ra sau khi đã tự dịch
     running = true;
     const my = epoch;
     try {
@@ -209,6 +242,7 @@ const TextTr = (() => {
         }
         await flush();
         if (roots) break;
+        if (round === 7 && !moreTimer) moreTimer = setTimeout(() => { moreTimer = 0; tick(null); }, 1200);   // trang dài: tiếp tục phần còn lại
         await sleep(60);
       }
     } catch (e) { /* đã báo */ } finally { running = false; Ctl.refresh(); }
@@ -227,10 +261,13 @@ const TextTr = (() => {
         for (const a of r.addedNodes) if ((a.nodeType === 1 || a.nodeType === 3) && a !== UI.host && pend.size < 300) pend.add(a);
       }
     }
+    schedFlush();
+  }
+  function schedFlush() {
     if (!flushTimer && pend.size) flushTimer = setTimeout(() => {
       flushTimer = 0;
       const roots = [...pend]; pend = new Set();
-      tick(roots).then(() => { if (running === false && roots.length) { /* xong */ } });
+      tick(roots);
     }, 450);
   }
 
@@ -256,13 +293,14 @@ const TextTr = (() => {
       active = true; epoch++; backoff = 0;
       mo = new MutationObserver(onMutations);
       mo.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true });
+      if (typeof IntersectionObserver === 'function') io = new IntersectionObserver(onIntersect, { rootMargin: '300px 0px' });
       tick(null);
-      this.timer = setInterval(() => { if (active && !document.hidden) tick(null); }, 3000);   // chữ mới vào khung nhìn khi cuộn
     },
     stop() {
       active = false; epoch++;
       if (mo) mo.disconnect(); mo = null;
-      clearTimeout(flushTimer); flushTimer = 0; clearInterval(this.timer); pend = new Set();
+      clearTimeout(flushTimer); flushTimer = 0; clearTimeout(moreTimer); moreTimer = 0; pend = new Set();
+      if (io) io.disconnect(); io = null; hiddenBy.clear();
       restoreAll();
     },
     peek(on) {
@@ -291,6 +329,11 @@ function imageSize(u8) {   // [w,h] từ đầu file PNG / JPEG / GIF / WebP, ho
     if (t === 'VP8X') return [1 + (u8[24] | (u8[25] << 8) | (u8[26] << 16)), 1 + (u8[27] | (u8[28] << 8) | (u8[29] << 16))];
     if (t === 'VP8L') { const b = dv.getUint32(21, true); return [1 + (b & 0x3fff), 1 + ((b >> 14) & 0x3fff)]; }
     if (t === 'VP8 ') return [dv.getUint16(26, true) & 0x3fff, dv.getUint16(28, true) & 0x3fff];
+  }
+  if (u8.length > 32 && u8[4] === 0x66 && u8[5] === 0x74 && u8[6] === 0x79 && u8[7] === 0x70) {   // ISO-BMFF (AVIF / HEIF): hộp 'ispe'
+    for (let i = 8; i + 20 < u8.length; i++) {
+      if (u8[i] === 0x69 && u8[i + 1] === 0x73 && u8[i + 2] === 0x70 && u8[i + 3] === 0x65) { const w = dv.getUint32(i + 8), hh = dv.getUint32(i + 12); if (w > 0 && hh > 0) return [w, hh]; }
+    }
   }
   if (u8[0] === 0xff && u8[1] === 0xd8) {
     let i = 2;
@@ -334,7 +377,8 @@ function visibleOk(el) {
 
 async function loadImageBlob(src) {
   if (/^(blob|data):/i.test(src)) { const r = await fetch(src); return r.blob(); }
-  const headers = { Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8', Referer: location.href };
+  // Không gửi AVIF (không đọc được kích thước -> phải giải mã cả ảnh). Referer chỉ là gốc trang (không lộ đường dẫn / query).
+  const headers = { Accept: 'image/webp,image/apng,image/jpeg,image/png,image/*;q=0.8,*/*;q=0.5', Referer: location.origin + '/' };
   let sameOrigin = false;
   try { sameOrigin = new URL(src).origin === location.origin; } catch (e) { /* bỏ qua */ }
   if (sameOrigin) {
@@ -347,9 +391,9 @@ async function loadImageBlob(src) {
       if (r.status !== 200) { lastErr = new Error('HTTP ' + r.status); if (r.status >= 400 && r.status < 500) break; continue; }
       const v = r.response;
       const type = (r.type || '').split(';')[0] || 'image/jpeg';
-      if (v instanceof Blob) return v.type ? v : new Blob([v], { type });
-      if (v instanceof ArrayBuffer) return new Blob([v], { type });
-      if (v && v.buffer instanceof ArrayBuffer) return new Blob([v], { type });
+      if (isBlob(v)) return v.type ? v : new Blob([v], { type });
+      const ab = toArrayBuffer(v);
+      if (ab) return new Blob([ab], { type });
       lastErr = new Error('không nhận được dữ liệu ảnh');
     } catch (e) { lastErr = e; }
   }
@@ -357,12 +401,30 @@ async function loadImageBlob(src) {
   throw lastErr || new Error('không tải được ảnh');
 }
 
+const FULL_PX_CAP = 12e6;   // bitmap giữ lại tối đa ~48 MB RGBA
 class Slicer {
-  constructor(blob) { this.blob = blob; this.full = null; this.W = 0; this.H = 0; }
+  constructor(blob) { this.blob = blob; this.full = null; this.sf = 1; this.W = 0; this.H = 0; }
+  /** Giải mã cả ảnh, thu nhỏ ngay khi giải mã (createImageBitmap resize) nếu quá lớn / rộng hơn mức OCR cần. */
+  async makeFull() {
+    const W = this.W, H = this.H;
+    const sf = Math.min(1, OCR_MAX_W / W, Math.sqrt(FULL_PX_CAP / Math.max(1, W * H)));
+    let bmp = null;
+    if (sf < 0.999) {
+      try { bmp = await createImageBitmap(this.blob, { resizeWidth: Math.max(8, Math.round(W * sf)), resizeHeight: Math.max(8, Math.round(H * sf)), resizeQuality: 'high' }); } catch (e) { bmp = null; }
+    }
+    if (!bmp) bmp = await createImageBitmap(this.blob);
+    this.sf = bmp.width / W;
+    return bmp;
+  }
   async init() {
     const head = new Uint8Array(await this.blob.slice(0, 65536).arrayBuffer());
     let sz = imageSize(head);
-    if (!sz) { this.full = await createImageBitmap(this.blob); sz = [this.full.width, this.full.height]; }
+    if (!sz) {   // định dạng lạ: giải mã một lần để biết kích thước; ảnh quá lớn thì giải mã lại ở cỡ nhỏ
+      const b = await createImageBitmap(this.blob);
+      sz = [b.width, b.height];
+      this.W = sz[0]; this.H = sz[1];
+      if (b.width * b.height > FULL_PX_CAP || b.width > OCR_MAX_W) { b.close && b.close(); this.full = await this.makeFull(); } else { this.full = b; this.sf = 1; }
+    }
     [this.W, this.H] = sz;
     if (!(this.W > 0 && this.H > 0)) throw new Error('ảnh không đọc được');
     return this;
@@ -374,19 +436,21 @@ class Slicer {
     try {
       if (this.full) { bmp = this.full; } else { bmp = await createImageBitmap(this.blob, 0, sy, this.W, sh); own = true; }
     } catch (e) {
-      if (!this.full) this.full = await createImageBitmap(this.blob);
+      if (!this.full) this.full = await this.makeFull();
       bmp = this.full; own = false;
     }
-    const cropped = own;
     const cv = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(ow, oh) : Object.assign(document.createElement('canvas'), { width: ow, height: oh });
     const g = cv.getContext('2d', { willReadFrequently: true });
     g.fillStyle = '#fff'; g.fillRect(0, 0, ow, oh);
-    if (cropped) g.drawImage(bmp, 0, 0, this.W, sh, 0, 0, ow, oh); else g.drawImage(bmp, 0, sy, this.W, sh, 0, 0, ow, oh);
+    if (own) g.drawImage(bmp, 0, 0, bmp.width, bmp.height, 0, 0, ow, oh);
+    else { const f = this.sf; g.drawImage(bmp, 0, sy * f, this.W * f, sh * f, 0, 0, ow, oh); }
     if (own && bmp.close) bmp.close();
     const d = g.getImageData(0, 0, ow, oh);
     return { rgba: d.data, w: ow, h: oh };
   }
-  close() { if (this.full && this.full.close) this.full.close(); this.full = null; }
+  /** Nhả bitmap đã giải mã (giữ blob; lần cắt sau giải mã lại). */
+  release() { if (this.full && this.full.close) this.full.close(); this.full = null; this.sf = 1; }
+  close() { this.release(); }
 }
 
 const Imgs = (() => {
@@ -394,9 +458,12 @@ const Imgs = (() => {
   const results = new Map();    // key -> blocks (xong hẳn)
   let active = false, epoch = 0, running = false, pausedUntil = 0;
   let layerHost = null, layerRoot = null, layerWrap = null, styleEl = null;
-  let ro = null, mo = null, scanTimer = 0, posTimer = 0, tickTimer = 0, rafId = 0;
-  let pageOcr = '';             // ngôn ngữ OCR đã khoá cho trang (ch | ko)
+  let ro = null, io = null, mo = null, scanTimer = 0, posTimer = 0, rafId = 0, retryTimer = 0;
+  let lastOcr = '';             // model OCR vừa cho kết quả tốt (ch | ko): chỉ là GỢI Ý model thử trước; mỗi lát vẫn tự kiểm lại
   const pageHint = () => (/[가-힯]/.test((document.body && document.body.innerText || '').slice(0, 4000)) ? 'ko' : '');
+  const RES_MAX = 300;          // kết quả ảnh giữ trong bộ nhớ (LRU)
+  const resSet = (k, v) => { results.delete(k); results.set(k, v); while (results.size > RES_MAX) results.delete(results.keys().next().value); };
+  const persistable = (src) => !/^(blob|data):/i.test(src);   // blob:/data: đổi mỗi lần tải trang -> không lưu IDB
 
   function ensureLayer() {
     if (layerHost) return;
@@ -440,10 +507,11 @@ const Imgs = (() => {
       let it = items.get(c.el);
       if (it && it.src !== c.src) { dropItem(it); it = null; }
       if (!it) {
-        it = { el: c.el, src: c.src, status: 'idle', all: [], done: [], cont: null, badge: null, boxes: [], lw: -1, lh: -1, W: 0, H: 0, blob: null, slicer: null, err: '', retryAt: 0, step: 0 };
+        it = { el: c.el, src: c.src, status: 'idle', all: [], done: [], cont: null, badge: null, boxes: [], lw: -1, lh: -1, W: 0, H: 0, blob: null, slicer: null, err: '', retryAt: 0, fails: 0, step: 0 };
         it.key = keyOf(it);
         items.set(c.el, it);
         if (ro) ro.observe(c.el);
+        if (io) io.observe(c.el);
         const hit = results.get(it.key);
         if (hit) { it.all = hit.blocks.map((b) => Object.assign({}, b)); it.W = hit.W; it.H = hit.H; it.status = 'done'; render(it); }
       }
@@ -454,6 +522,7 @@ const Imgs = (() => {
   function dropItem(it) {
     items.delete(it.el);
     if (ro) ro.unobserve(it.el);
+    if (io) io.unobserve(it.el);
     if (it.cont) it.cont.remove();
     if (it.slicer) it.slicer.close();
   }
@@ -471,7 +540,6 @@ const Imgs = (() => {
     const now = Date.now();
     for (const it of items.values()) {
       if (it.status === 'done' || it.status === 'running' || (it.status === 'error' && it.retryAt > now)) continue;
-      if (it.status === 'error') continue;
       const p = prio(it, rectOf(it));
       if (p < bp) { bp = p; best = it; }
     }
@@ -488,11 +556,11 @@ const Imgs = (() => {
       const hit = results.get(k) || await IDB.get('img', 'k:' + hash53(k));
       if (hit && Array.isArray(hit.blocks)) {
         it.key = k; it.W = hit.W; it.H = hit.H; it.all = hit.blocks.map((b) => Object.assign({}, b)); it.status = 'done'; it.done = [[0, it.H]];
-        results.set(k, hit);
+        resSet(k, hit);
         return;
       }
     }
-    it.blob = await loadImageBlob(it.src);
+    if (!it.blob) it.blob = await loadImageBlob(it.src);
     it.slicer = await new Slicer(it.blob).init();
     it.W = it.slicer.W; it.H = it.slicer.H;
     it.key = base + '|' + it.W + 'x' + it.H;
@@ -505,33 +573,34 @@ const Imgs = (() => {
     return [Math.max(0, -r.top) * k, Math.min(r.height, window.innerHeight - r.top) * k];
   }
 
-  async function ocrLangFor() {
-    const s = Settings.v.ocrLang;
-    if (s !== 'auto') return s;
-    return pageOcr || pageHint() || 'auto';
+  /** Chỉ giữ MỘT bitmap đã giải mã (ảnh đang xử lý): ảnh khác dở dang nhả bitmap để không đầy RAM. */
+  function releaseOthers(cur) {
+    for (const o of items.values()) if (o !== cur && o.slicer) o.slicer.release();
   }
 
   async function step(it) {
     const my = epoch;
     it.status = 'running'; paint(it);
     try {
+      releaseOthers(it);
       await ensureSource(it);
       if (it.status === 'done') { render(it); return; }
       const scale = Math.min(1, OCR_MAX_W / it.W);
       const sliceH = Math.max(400, Math.round(IMG_SLICE / scale));
       const plan = TASSlices.planWork(it.H, sliceH, Math.round(IMG_OVERLAP / scale), it.done, viewOf(it));
-      if (!plan.length) { finish(it); return; }
+      if (!plan.length) { await translateBlocks(it); finish(it); return; }
       const s = plan[0];
       const { rgba, w, h } = await it.slicer.slice(s.y, s.h, scale);
       if (!active || my !== epoch) { it.status = 'idle'; paint(it); return; }
-      const lang = await ocrLangFor();
-      const t0 = Date.now();
-      const res = await Ocr.run(rgba, w, h, lang, Settings.v.maxSide);
-      it.ocrMs = (it.ocrMs || 0) + (Date.now() - t0);
-      (it.sl = it.sl || []).push({ w, h, det: res.ms.det, rec: res.ms.rec, wall: Date.now() - t0 });
-      if (!active || my !== epoch) { it.status = 'idle'; paint(it); return; }
-      if (Settings.v.ocrLang === 'auto' && !pageOcr && res.blocks.length >= 2) pageOcr = res.used;
       const forced = Settings.v.ocrLang;
+      const auto = forced === 'auto';
+      const t0 = Date.now();
+      const res = await Ocr.run(rgba, w, h, forced, Settings.v.maxSide, auto ? (lastOcr || pageHint()) : '');
+      it.ocrMs = (it.ocrMs || 0) + (Date.now() - t0);
+      (it.sl = it.sl || []).push({ w, h, det: res.ms.det, rec: res.ms.rec, wall: Date.now() - t0, used: res.used, avg: res.avg });
+      (it.langs = it.langs || []).push(res.used);
+      if (!active || my !== epoch) { it.status = 'idle'; paint(it); return; }
+      if (auto && res.blocks.length >= 2 && res.avg >= 0.8) lastOcr = res.used;
       const src = forced === 'ja' ? 'ja' : forced === 'zh' ? 'zh' : forced === 'ko' ? 'ko' : forced === 'en' ? 'en' : 'auto';
       const nb = res.blocks.map((b) => ({
         text: b.text, vertical: b.vertical, score: b.score, src,
@@ -541,14 +610,26 @@ const Imgs = (() => {
       it.done.push([s.y, s.y + s.h]);
       await translateBlocks(it);
       it.step++;
+      it.fails = 0;
       const left = TASSlices.planWork(it.H, sliceH, Math.round(IMG_OVERLAP / scale), it.done, null);
       if (!left.length) finish(it); else { it.status = 'idle'; render(it); }
     } catch (e) {
       console.warn('[TAS] ảnh lỗi', it.src, e);
-      it.status = 'error'; it.err = (e && e.message) || String(e); it.retryAt = Date.now() + 15000;
-      Ctl.onError('Ảnh lỗi: ' + it.err);
+      it.fails = (it.fails || 0) + 1;
+      it.status = 'error'; it.err = (e && e.message) || String(e);
+      // tự thử lại tối đa 2 lần (chờ 6 s rồi 25 s); sau đó chờ người dùng bấm vào dấu đỏ
+      it.retryAt = it.fails <= 2 ? Date.now() + (it.fails === 1 ? 6000 : 25000) : Infinity;
+      if (it.fails > 2) Ctl.onError('Ảnh lỗi: ' + it.err);
+      scheduleRetry();
     }
     paint(it); Ctl.refresh();
+  }
+
+  function scheduleRetry() {
+    clearTimeout(retryTimer); retryTimer = 0;
+    let at = Infinity;
+    for (const it of items.values()) if (it.status === 'error' && it.retryAt < at) at = it.retryAt;
+    if (at !== Infinity && active) retryTimer = setTimeout(() => { retryTimer = 0; pump(); }, Math.max(100, at - Date.now() + 50));
   }
 
   async function translateBlocks(it) {
@@ -578,10 +659,13 @@ const Imgs = (() => {
     it.status = 'done';
     it.all = it.all.filter(keepBlock);
     const rec = { W: it.W, H: it.H, blocks: it.all.map((b) => ({ text: b.text, tr: b.tr, bbox: b.bbox, vertical: b.vertical, score: b.score })), ts: Date.now() };
-    results.set(it.key, rec);
-    IDB.set('img', 'k:' + hash53(it.key), rec);
-    IDB.set('img', 's:' + hash53(keyOf(it)), { W: it.W, H: it.H });
-    if (it.slicer) { it.slicer.close(); it.slicer = null; it.blob = null; }
+    resSet(it.key, rec);
+    if (persistable(it.src)) {
+      IDB.set('img', 'k:' + hash53(it.key), rec);
+      IDB.set('img', 's:' + hash53(keyOf(it)), { W: it.W, H: it.H, ts: rec.ts });
+    }
+    if (it.slicer) { it.slicer.close(); it.slicer = null; }
+    it.blob = null;
     render(it);
   }
 
@@ -603,7 +687,7 @@ const Imgs = (() => {
         await step(it);
         await sleep(0);
       }
-    } finally { running = false; Ctl.refresh(); }
+    } finally { running = false; scheduleRetry(); Ctl.refresh(); }
   }
 
   // ------------------------------------------------------------ vẽ
@@ -612,16 +696,17 @@ const Imgs = (() => {
     ensureLayer();
     it.cont = h('div', { class: 'img', style: 'display:none' });
     it.badge = h('div', { class: 'bd' });
-    it.badge.addEventListener('click', (e) => { e.stopPropagation(); if (it.status === 'error') { it.status = 'idle'; it.err = ''; paint(it); pausedUntil = 0; pump(); } });
+    it.badge.addEventListener('click', (e) => { e.stopPropagation(); if (it.status === 'error') { it.status = 'idle'; it.err = ''; it.fails = 0; it.retryAt = 0; paint(it); pausedUntil = 0; pump(); } });
     it.cont.append(it.badge);
     layerWrap.append(it.cont);
   }
   function paint(it) {
     ensureCont(it);
-    const c = it.status === 'running' ? 'run' : it.status === 'error' ? 'err' : it.status === 'done' ? 'done' : '';
+    const dead = it.status === 'error' && it.fails > 2;     // còn đang tự thử lại thì chưa hiện dấu đỏ
+    const c = it.status === 'running' ? 'run' : dead ? 'err' : it.status === 'done' ? 'done' : '';
     it.badge.className = 'bd ' + c;
-    it.badge.textContent = it.status === 'error' ? '!' : '';
-    it.badge.title = it.status === 'error' ? (it.err || 'Lỗi') + ' — bấm để thử lại' : '';
+    it.badge.textContent = dead ? '!' : '';
+    it.badge.title = dead ? (it.err || 'Lỗi') + ' — bấm để thử lại' : '';
   }
   function render(it) {
     ensureCont(it);
@@ -679,11 +764,15 @@ const Imgs = (() => {
     }
   }
   function schedPos() { if (!rafId && active) rafId = requestAnimationFrame(reposition); }
+  function rescan() {
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(() => { if (!active) return; scan(); schedPos(); pump(); Ctl.refresh(); }, 300);
+  }
 
   function counts() {
     let total = 0, done = 0, run = 0, err = 0;
-    for (const it of items.values()) { total++; if (it.status === 'done') done++; else if (it.status === 'error') { err++; done++; } else if (it.status === 'running') run++; }
-    return { total, done, run, err, queued: total - done - run };
+    for (const it of items.values()) { total++; if (it.status === 'done') done++; else if (it.status === 'error' && it.fails > 2) err++; else if (it.status === 'running') run++; }
+    return { total, done, run, err, queued: total - done - run - err };
   }
 
   return {
@@ -697,22 +786,26 @@ const Imgs = (() => {
       layerWrap.classList.remove('hide');
       layerWrap.style.setProperty('--op', String(Settings.v.opacity));
       ro = new ResizeObserver(schedPos);
-      mo = new MutationObserver(() => { clearTimeout(scanTimer); scanTimer = setTimeout(() => { scan(); schedPos(); pump(); Ctl.refresh(); }, 400); });
+      // Không quét định kỳ: MutationObserver (đổi DOM / src), sự kiện load của ảnh, IntersectionObserver (ảnh lười tải vào gần khung nhìn), cuộn.
+      mo = new MutationObserver(rescan);
       mo.observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'data-src', 'data-srcset', 'data-original', 'data-lazy-src'] });
+      if (typeof IntersectionObserver === 'function') io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) rescan(); }, { rootMargin: '150% 0px' });
+      document.addEventListener('load', rescan, true);
       window.addEventListener('scroll', this.onScroll, { passive: true });
       window.addEventListener('resize', schedPos);
       scan();
-      for (const it of items.values()) { ensureCont(it); if (it.status === 'done' || it.all.length) render(it); }
+      for (const it of items.values()) { ensureCont(it); if (io) io.observe(it.el); if (it.status === 'done' || it.all.length) render(it); }
       schedPos(); pump();
-      tickTimer = setInterval(() => { if (!active || document.hidden) return; scan(); schedPos(); pump(); Ctl.refresh(); }, 1500);
     },
-    onScroll() { clearTimeout(posTimer); posTimer = setTimeout(() => { schedPos(); Imgs.kick(); }, 120); },
+    onScroll() { clearTimeout(posTimer); posTimer = setTimeout(() => { schedPos(); rescan(); }, 120); },
     kick() { pump(); },
     stop() {
       active = false; epoch++;
-      clearInterval(tickTimer); clearTimeout(scanTimer); clearTimeout(posTimer);
+      clearTimeout(scanTimer); clearTimeout(posTimer); clearTimeout(retryTimer); retryTimer = 0;
       if (mo) mo.disconnect(); mo = null;
       if (ro) ro.disconnect(); ro = null;
+      if (io) io.disconnect(); io = null;
+      document.removeEventListener('load', rescan, true);
       window.removeEventListener('scroll', this.onScroll);
       window.removeEventListener('resize', schedPos);
       for (const it of items.values()) { if (it.cont) it.cont.style.display = 'none'; if (it.status === 'running') it.status = 'idle'; }
@@ -720,9 +813,11 @@ const Imgs = (() => {
     },
     resume() { if (layerHost) layerHost.style.display = ''; },
     peek(on) { if (layerWrap) layerWrap.classList.toggle('hide', on); },
+    setOpacity(v) { if (layerWrap) layerWrap.style.setProperty('--op', String(v)); },
+    sweep() { return Promise.all([IDB.sweep('img', 3000, 200 * 1024 * 1024), IDB.sweep('txt', 20000, 40 * 1024 * 1024)]); },
     reset() {   // đổi cài đặt dịch: bỏ kết quả cũ
       for (const it of [...items.values()]) dropItem(it);
-      items.clear(); results.clear(); pageOcr = '';
+      items.clear(); results.clear(); lastOcr = '';
     },
     async clearCache() { results.clear(); await IDB.clear('img'); },
     fitProbe: fitBox,
@@ -738,7 +833,7 @@ function registerMenu(label, fn) {
 }
 
 const Ctl = (() => {
-  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false, dismissed = false, wasOn = false, wasImgs = false;
+  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false, dismissed = false, wasOn = false, wasImgs = false, autoStarted = false;
   const SITE = location.hostname;
   const OFF_KEY = 'tas:off:' + SITE;
 
@@ -770,6 +865,13 @@ const Ctl = (() => {
     if (latin && vi / latin >= 0.02) return { code: 'vi' };
     return { code: html.slice(0, 2) || 'en' };
   }
+  function passwordVisible() {
+    for (const el of document.querySelectorAll('input[type="password"], input[autocomplete="one-time-code"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden') return true;
+    }
+    return false;
+  }
   const sameLang = (a, b) => String(a).slice(0, 2).toLowerCase() === String(b).slice(0, 2).toLowerCase();
 
   function refresh() {
@@ -777,8 +879,9 @@ const Ctl = (() => {
     const c = Imgs.counts();
     const working = TextTr.busy || (imagesOn && (c.run + c.queued > 0));
     const label = imagesOn && c.total ? `${c.done}/${c.total}` : '';
+    const errNote = c.err ? ` (${c.err} ảnh lỗi — bấm dấu đỏ để thử lại)` : '';
     UI.setState(Date.now() - errAt < 4000 ? 'error' : working ? 'working' : 'translated', Date.now() - errAt < 4000 ? '!' : label);
-    UI.setTitle(imagesOn ? `Dịch web: ${c.done}/${c.total} ảnh. Bấm để tắt.` : 'Đã dịch chữ trang. Bấm để tắt.');
+    UI.setTitle(imagesOn ? `Dịch web: ${c.done}/${c.total} ảnh${errNote}. Bấm để tắt.` : 'Đã dịch chữ trang. Bấm để tắt.');
     UI.setInfo({ mode: Ocr.mode === 'worker' ? 'Web Worker' : Ocr.mode === 'main' ? 'luồng chính' : '', engine: Settings.v.engine });
   }
 
@@ -786,7 +889,7 @@ const Ctl = (() => {
 
   async function start(opts) {
     if (active) { if (opts.images && !imagesOn) startImages(); return; }
-    active = true; imagesOn = false; userOff = false;
+    active = true; imagesOn = false; userOff = false; autoStarted = !!opts.auto;
     try { sessionStorage.removeItem(OFF_KEY); } catch (e) { /* bỏ qua */ }
     TextTr.start();
     if (opts.images) startImages();
@@ -802,6 +905,7 @@ const Ctl = (() => {
     if (!active) return;
     active = false; imagesOn = false;
     TextTr.stop(); Imgs.stop();
+    autoStarted = false;
     if (byUser) { userOff = true; try { sessionStorage.setItem(OFF_KEY, '1'); } catch (e) { /* bỏ qua */ } }
     UI.toast('', 1);
     refresh();
@@ -809,15 +913,15 @@ const Ctl = (() => {
 
   async function autoDecide(retry) {
     const s = Settings.v;
-    if (dismissed || autoDeciding || active || userOff || !s.webTranslate || hostMatches(SITE, s.excludeSites)) return;
+    if (dismissed || autoDeciding || active || userOff || !s.webTranslate || autoExcluded(SITE)) return;
     try { if (sessionStorage.getItem(OFF_KEY) === '1') { userOff = true; return; } } catch (e) { /* bỏ qua */ }
     if (document.hidden) { document.addEventListener('visibilitychange', () => autoDecide(0), { once: true }); return; }
-    if (document.querySelector('input[type="password"]')) return;
+    if (passwordVisible()) return;
     const r = pageLang();
     if (r.code && sameLang(r.code, s.target)) return;
     if (r.small) { if ((retry || 0) < 3) setTimeout(() => autoDecide((retry || 0) + 1), [1500, 3000, 6000][retry || 0]); return; }
     autoDeciding = true;
-    try { await start({ images: !!s.autoImages }); } finally { autoDeciding = false; }
+    try { await start({ images: !!s.autoImages, auto: true }); } finally { autoDeciding = false; }
   }
 
   /** Kéo nút vào ⓧ: tắt dịch (trả y hệt), ẩn nút + bánh răng, dừng tự dịch tới khi tải lại / Hoàn tác / menu. */
@@ -866,22 +970,29 @@ const Ctl = (() => {
         if (active) { const im = imagesOn; stop(false); Imgs.reset(); start({ images: im }); }
       }
       if (s.webTranslate && !prev.webTranslate) autoDecide(0);
-      if (!s.webTranslate && active && !imagesOn) stop(false);
+      if (s.opacity !== prev.opacity) Imgs.setOpacity(s.opacity);
+      if (!s.webTranslate && active && autoStarted) stop(false);
     });
     registerMenu('Hiện nút dịch', () => { reshow(false); });
     registerMenu('Dịch trang này', translateNow);
     refresh();
     autoDecide(0);
     let last = location.href;
-    setInterval(() => { if (location.href !== last) { last = location.href; if (active) { stop(false); Imgs.reset(); } setTimeout(() => autoDecide(0), 800); } }, 1000);
+    const urlChanged = () => { if (location.href !== last) { last = location.href; if (active) { stop(false); Imgs.reset(); } setTimeout(() => autoDecide(0), 800); } };
+    window.addEventListener('popstate', urlChanged); window.addEventListener('hashchange', urlChanged);
+    if (typeof navigation !== 'undefined' && navigation.addEventListener) navigation.addEventListener('navigatesuccess', urlChanged);
+    else setInterval(() => { if (!document.hidden) urlChanged(); }, 1500);   // trình duyệt chưa có Navigation API: đường dẫn SPA đổi bằng pushState
+    setTimeout(() => { Imgs.sweep().catch(() => {}); }, 20000);                // dọn cache IndexedDB (giới hạn 3000 ảnh / 200 MB)
   }
 
-  return { init, start, stop, dismiss, reshow, translateNow, get dismissed() { return dismissed; }, refresh, onError, get active() { return active; }, get imagesOn() { return imagesOn; } };
+  return { init, start, stop, dismiss, reshow, translateNow, passwordVisible, get autoStarted() { return autoStarted; }, get dismissed() { return dismissed; }, refresh, onError, get active() { return active; }, get imagesOn() { return imagesOn; } };
 })();
 
 if (typeof window !== 'undefined') {
-  // Cho test (harness): lộ trạng thái. Content script thật không thấy cờ này.
-  if (window.__TAS_HARNESS__) window.__TAS_HARNESS__.api = { Ctl, Imgs, TextTr, Settings, Ocr, Tr, UI, IDB, TASSlices };
+  /*TEST*/
+  // Chỉ có trong bản test (build.mjs --test): lộ trạng thái cho harness. Bản phát hành bị cắt khối này.
+  if (window.__TAS_HARNESS__) window.__TAS_HARNESS__.api = { Ctl, Imgs, TextTr, Settings, Ocr, Tr, UI, IDB, TASSlices, TCache };
+  /*/TEST*/
   const go = () => Ctl.init().catch((e) => console.error('[TAS] init', e));
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go, { once: true }); else go();
 }

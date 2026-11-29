@@ -25,20 +25,28 @@ const UI_CSS = `
   font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg); }
 @media (prefers-color-scheme: dark) { .root { --bg: #1c1c1e; --fg: #f2f2f7; --mut: #9ca3af; --line: rgba(255,255,255,.16);
   --acc: #60a5fa; --card: #2c2c2e; --btn: rgba(44,44,46,.94); --btnfg: #f2f2f7; } }
-.fab { position: fixed; z-index: 2147483647; width: 50px; height: 50px; border-radius: 50%; background: var(--btn); color: var(--btnfg);
-  display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px; user-select: none; -webkit-user-select: none;
-  touch-action: none; box-shadow: 0 2px 10px rgba(0,0,0,.35), 0 0 0 1px var(--line); opacity: .82; transition: opacity .2s, background .2s, transform .15s; cursor: pointer; }
-.fab.drag { transition: none; opacity: 1; transform: scale(1.06); }
-.fab:active, .fab.peeking { opacity: 1; }
-.fab .core { pointer-events: none; font-size: 15px; }
-.fab.working .core { font-size: 11px; }
-.fab.working::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 3px solid var(--acc); border-top-color: transparent; animation: sp .9s linear infinite; pointer-events: none; }
-.fab.translated { background: var(--acc); color: #fff; opacity: .92; }
-.fab.error { background: #dc2626; color: #fff; }
-.fab.peeking { background: #f59e0b; color: #000; }
+.fab { position: fixed; z-index: 2147483647; width: var(--fs, 52px); height: var(--fs, 52px); border-radius: 14px; color: #fff;
+  background: rgba(30,30,30,.55); box-shadow: 0 2px 8px rgba(0,0,0,.25), inset 0 0 0 1px rgba(255,255,255,.16), 0 0 0 1px rgba(0,0,0,.16);
+  display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; touch-action: none; cursor: pointer;
+  opacity: 1; transition: opacity .35s, transform .15s; }
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .fab, .gear { background: rgba(30,30,30,.38); -webkit-backdrop-filter: blur(12px) saturate(140%); backdrop-filter: blur(12px) saturate(140%); } }
+.fab.dim, .gear.dim { opacity: .45; }
+.fab::before { content: ''; position: absolute; inset: 22%; border-radius: 50%; border: 2px solid rgba(255,255,255,.6); pointer-events: none; transition: box-shadow .25s; }
+.fab .core { position: relative; width: 38%; height: 38%; border-radius: 50%; background: rgba(255,255,255,.85); color: rgba(20,20,22,.85);
+  display: flex; align-items: center; justify-content: center; font: 700 10px/1 system-ui, -apple-system, sans-serif; pointer-events: none; overflow: hidden; }
+.fab.translated::before { box-shadow: 0 0 10px 1px rgba(255,255,255,.55), inset 0 0 6px rgba(255,255,255,.35); }
+.fab.working .core { width: 70%; height: 70%; background: transparent; color: #fff; font-size: 11px; }
+.fab.working::before { border-color: rgba(255,255,255,.18); }
+.fab.working::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; border: 2px solid rgba(255,255,255,.95); border-top-color: transparent; border-right-color: transparent; animation: sp .9s linear infinite; pointer-events: none; }
+.fab .dot { position: absolute; right: -2px; top: -2px; width: 11px; height: 11px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 0 2px rgba(255,255,255,.9); display: none; pointer-events: none; }
+.fab.error .dot { display: block; }
+.fab.drag { transition: none; transform: scale(1.06); }
+.fab.peeking::before { border-color: #fff; box-shadow: 0 0 12px 2px rgba(255,255,255,.8); }
 @keyframes sp { to { transform: rotate(360deg); } }
-.gear { position: fixed; z-index: 2147483647; width: 26px; height: 26px; border-radius: 50%; background: var(--btn); color: var(--btnfg); font-size: 14px;
-  display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 5px rgba(0,0,0,.3), 0 0 0 1px var(--line); opacity: .72; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.gear { position: fixed; z-index: 2147483647; width: 24px; height: 24px; border-radius: 8px; background: rgba(30,30,30,.55); color: #fff; font-size: 13px;
+  display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,.25), inset 0 0 0 1px rgba(255,255,255,.16), 0 0 0 1px rgba(0,0,0,.16);
+  opacity: 1; transition: opacity .35s; cursor: pointer; user-select: none; -webkit-user-select: none; }
 .toast { position: fixed; z-index: 2147483647; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: 88vw;
   background: rgba(20,20,22,.92); color: #fff; padding: 9px 14px; border-radius: 14px; font-size: 13px; text-align: center; pointer-events: none;
   box-shadow: 0 2px 12px rgba(0,0,0,.4); }
@@ -75,6 +83,7 @@ details { border-top: 1px solid var(--line); padding: 8px 0; } summary { font-we
 `;
 
 const UI = (() => {
+  let FS = 52, GS = 24, dimTimer = 0;
   let host = null, root = null, wrap = null, fab = null, core = null, gear = null, xt = null, dscrim = null, near = false, hidden = false, sheetEl = null, scrim = null, toastEl = null, toastTimer = 0;
   const cb = { tap: () => {}, dismiss: () => {}, peek: () => {}, imagesNow: () => {}, clear: async () => '' };
   let pos = { side: 'r', y: 0.7 };
@@ -83,12 +92,12 @@ const UI = (() => {
   let info = { engine: '', ocr: '', mode: '' };
 
   function place() {
-    const W = window.innerWidth, Hh = window.innerHeight, S = 50;
+    const W = window.innerWidth, Hh = window.innerHeight, S = FS;
     const y = Math.min(Hh - S - 8, Math.max(8, pos.y * Hh));
     fab.style.top = y + 'px';
     fab.style.left = pos.side === 'l' ? '6px' : (W - S - 6) + 'px';
     gear.style.top = (y - 20) + 'px';
-    gear.style.left = pos.side === 'l' ? '18px' : (W - 26 - 18) + 'px';
+    gear.style.left = pos.side === 'l' ? '18px' : (W - GS - 18) + 'px';
   }
 
   function mount() {
@@ -98,8 +107,9 @@ const UI = (() => {
     host.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;';
     root = host.attachShadow({ mode: 'closed' });
     wrap = h('div', { class: 'root' });
-    core = h('div', { class: 'core', text: '文' });
-    fab = h('div', { class: 'fab', role: 'button', 'aria-label': 'Dịch trang' }, core);
+    try { FS = window.matchMedia('(pointer: coarse)').matches ? 52 : 44; } catch (_) { FS = 52; }
+    core = h('div', { class: 'core', text: '' });
+    fab = h('div', { class: 'fab', role: 'button', 'aria-label': 'Dịch trang', style: `--fs:${FS}px` }, core, h('i', { class: 'dot' }));
     gear = h('div', { class: 'gear', role: 'button', 'aria-label': 'Cài đặt dịch', text: '⚙' });
     dscrim = h('div', { class: 'dscrim' });
     xt = h('div', { class: 'xt', role: 'button', 'aria-label': 'Ẩn nút dịch', text: '✕' });
@@ -110,8 +120,18 @@ const UI = (() => {
     window.addEventListener('resize', place);
     window.addEventListener('orientationchange', () => setTimeout(place, 300));
     bindDrag();
+    for (const el of [fab, gear]) { el.addEventListener('pointerenter', () => undim()); el.addEventListener('pointerdown', () => undim()); el.addEventListener('pointerleave', () => undim()); }
+    undim();
     gear.addEventListener('click', (e) => { e.stopPropagation(); openSheet(); });
     GMX.get(POS_KEY, null).then((p) => { if (p && (p.side === 'l' || p.side === 'r') && p.y > 0 && p.y < 1) { pos = p; place(); } });
+  }
+
+  /** Nút mờ dần (0.45) sau 3 s không chạm; chạm / rê chuột / kéo là rõ lại. */
+  function undim() {
+    if (!fab) return;
+    fab.classList.remove('dim'); gear.classList.remove('dim');
+    clearTimeout(dimTimer);
+    dimTimer = setTimeout(() => { if (!sheetEl && !fab.classList.contains('drag') && !fab.classList.contains('peeking')) { fab.classList.add('dim'); gear.classList.add('dim'); } else undim(); }, 3000);
   }
 
   function bindDrag() {
@@ -130,7 +150,7 @@ const UI = (() => {
       if (!moved && Math.hypot(dx, dy) > 9) { moved = true; clearTimeout(timer); fab.classList.add('drag'); showX(true); }
       if (moved) {
         fab.style.left = (ox + dx) + 'px'; fab.style.top = (oy + dy) + 'px';
-        gear.style.left = (ox + dx + 12) + 'px'; gear.style.top = (oy + dy - 20) + 'px';
+        gear.style.left = (ox + dx + (FS - GS) / 2) + 'px'; gear.style.top = (oy + dy - 20) + 'px';
         updateNear();
       }
     });
@@ -145,7 +165,7 @@ const UI = (() => {
       if (peeking) { fab.classList.remove('peeking'); cb.peek(false); return; }
       if (moved && e.type === 'pointerup') {
         const r = fab.getBoundingClientRect();
-        pos = { side: r.left + 25 < window.innerWidth / 2 ? 'l' : 'r', y: Math.min(0.95, Math.max(0.03, r.top / window.innerHeight)) };
+        pos = { side: r.left + FS / 2 < window.innerWidth / 2 ? 'l' : 'r', y: Math.min(0.95, Math.max(0.03, r.top / window.innerHeight)) };
         place(); GMX.set(POS_KEY, pos);
       } else if (!moved && e.type === 'pointerup') cb.tap();
       else place();
@@ -188,7 +208,8 @@ const UI = (() => {
     if (!fab) return;
     fab.classList.remove('working', 'translated', 'error');
     if (s !== 'idle') fab.classList.add(s);
-    core.textContent = label || (s === 'error' ? '!' : s === 'translated' ? '✓' : '文');
+    core.textContent = label || (s === 'translated' ? 'Vi' : '');
+    undim();
   }
   function setTitle(t) { if (fab) fab.title = t; }
 
@@ -228,7 +249,11 @@ const UI = (() => {
     ex.addEventListener('change', () => Settings.save({ excludeSites: ex.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean) }));
     const cdn = h('input', { type: 'text', placeholder: CDN_BASE_DEFAULT, style: 'max-width:100%;width:100%' });
     cdn.value = Settings.v.cdnBase || '';
-    cdn.addEventListener('change', () => Settings.save({ cdnBase: cdn.value.trim() }));
+    cdn.addEventListener('change', async () => {
+      const v = cdn.value.trim();
+      if (v && !safeBase(v)) { cdn.value = ''; toast('Nguồn chỉ nhận địa chỉ https://', 3500); }
+      await Settings.save({ cdnBase: v });
+    });
     const clearBtn = h('button', { class: 'b', text: 'Xoá bộ nhớ dịch' });
     clearBtn.addEventListener('click', async () => { clearBtn.textContent = 'Đang xoá…'; clearBtn.textContent = await cb.clear(); });
     const updBtn = h('button', { class: 'b', text: 'Kiểm tra cập nhật' });
@@ -258,10 +283,11 @@ const UI = (() => {
       sel('glossary', 'Bộ thuật ngữ', [['', 'Không'], ['tien-hiep', 'Tiên hiệp'], ['murim', 'Võ lâm (Hàn)']], 'Tên riêng Trung tự đổi sang Hán-Việt'),
       sel('maxSide', 'Chất lượng OCR', [['960', 'Nhanh (960 px)'], ['1280', 'Cân bằng (1280 px)'], ['1600', 'Chính xác (1600 px)']]),
       h('div', { class: 'row' }, h('div', { class: 'lbl', text: 'Độ đục khung dịch' }), op),
-      h('div', { class: 'block' }, h('div', { class: 'lbl' }, 'Không tự dịch các trang', h('small', { text: 'Mỗi dòng một tên miền. Bấm nút tay vẫn dùng được.' })), ex),
+      h('div', { class: 'block' }, h('div', { class: 'lbl' }, 'Không tự dịch các trang', h('small', { text: 'Thêm vào danh sách có sẵn (thư, ngân hàng, thanh toán, chat, IP nội bộ, .local). Mỗi dòng một tên miền. Bấm nút tay vẫn dùng được.' })), ex),
       h('div', { class: 'btns' }, imgBtn, clearBtn, updBtn),
       h('details', {}, h('summary', { text: 'Nâng cao' }),
-        sw('noWorker', 'OCR trên luồng chính', 'Chỉ bật nếu trang chặn Web Worker (OCR sẽ làm trang giật hơn)'),
+        sw('storeModels', 'Lưu model trong trang này', 'Dùng offline, nhưng mỗi trang web giữ một bản ~30 MB. Tắt: dựa vào bộ nhớ đệm của trình duyệt'),
+        sw('noWorker', 'OCR trên luồng chính', 'Tự chuyển khi trang chặn Web Worker (OCR nhường luồng từng bước)'),
         h('div', { class: 'block' }, h('div', { class: 'lbl' }, 'Nguồn model & dữ liệu', h('small', { text: 'Thư mục chứa models/ và data/ (mặc định jsDelivr từ kho GitHub). Đổi rồi tải lại trang.' })), cdn)),
       h('details', {}, h('summary', { text: 'Ghi công & quyền riêng tư' }),
         h('div', { class: 'credits' },

@@ -1,11 +1,34 @@
 /* TranslaterArtSup mobile — hạ tầng: GM wrapper, cài đặt, IndexedDB, tải model / dữ liệu từ CDN, OCR host (Web Worker -> luồng chính). */
-const TAS_VERSION = '0.1.3';
+const TAS_VERSION = '0.1.4';
+const TAS_TEST = false;       // build.mjs --test đổi thành true (cho phép nguồn http://127.0.0.1 + móc kiểm thử)
 const UPDATE_URL = 'https://raw.githubusercontent.com/DanhBoo/translaterartsup-public/main/userscript/translaterartsup.user.js';
-// Repo công khai; build.mjs --ref <tag> ghi @<tag> thay @main (jsDelivr cache @main tới ~12 h). Đổi tay: Cài đặt > Nâng cao > Nguồn.
+// Repo công khai. Giữ @main (SHA commit của kho công khai khác kho riêng); file model/dữ liệu gắn thêm ?v=<phiên bản> để bust cache. Đổi tay: Cài đặt > Nâng cao > Nguồn (chỉ https://).
 const CDN_BASE_DEFAULT = 'https://cdn.jsdelivr.net/gh/DanhBoo/translaterartsup-public@main/userscript/';
 const ORT_BASE_DEFAULT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
 const DATA_VERSION = 'd1';
 const MODEL_VERSION = 'm1';
+
+// Không tự dịch các trang này (luôn áp dụng cho chế độ tự động; bấm nút tay vẫn dùng được). Danh sách riêng của người dùng nằm ở Settings.v.excludeSites.
+const BUILTIN_EXCLUDE = ['mail.google.com', 'accounts.google.com', 'docs.google.com', 'drive.google.com', 'myaccount.google.com', '*.bank',
+  'vietcombank.com.vn', 'techcombank.com.vn', 'mbbank.com.vn', 'tpb.vn', 'vpbank.com.vn', 'acb.com.vn', 'bidv.com.vn', 'vietinbank.vn',
+  'momo.vn', 'zalopay.vn', 'paypal.com', 'stripe.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'mail.yahoo.com',
+  'proton.me', 'protonmail.com', 'web.whatsapp.com', 'messenger.com', 'discord.com', 'app.slack.com', 'web.telegram.org',
+  'localhost', '*.local', '*.lan', '*.internal', '*.home.arpa'];
+const isPrivateHost = (host) => {
+  host = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === '::1' || /^f[cd][0-9a-f]{2}:/.test(host) || /^fe80:/.test(host)) return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const a = +m[1], b = +m[2];
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254) || a === 0;
+};
+/** Nguồn model/dữ liệu chỉ nhận https:// (bản test thêm http://127.0.0.1). Sai -> trả '' (dùng mặc định). */
+function safeBase(b) {
+  b = String(b || '').trim();
+  if (/^https:\/\/[^\s/]+/i.test(b)) return b;
+  if (TAS_TEST && /^http:\/\/127\.0\.0\.1(:\d+)?\//.test(b)) return b;
+  return '';
+}
 
 const DEFAULTS = {
   source: 'auto',              // ngôn ngữ nguồn của chữ trang; 'auto' = tự phát hiện
@@ -19,11 +42,11 @@ const DEFAULTS = {
   opacity: 0.96,
   maxSide: 1280,               // cạnh dài lớn nhất đưa vào bộ phát hiện chữ
   noWorker: false,             // true: chạy OCR trên luồng chính (khi Web Worker bị trang chặn)
+  storeModels: false,          // true: lưu model vào IndexedDB của TRANG NÀY (mỗi trang một bản ~30 MB; mặc định dựa vào cache HTTP của trình duyệt)
+  excludeBuiltin: true,        // false: tắt danh sách loại trừ có sẵn (chỉ để kiểm thử)
   cdnBase: '',
   ortBase: '',
-  excludeSites: ['mail.google.com', 'accounts.google.com', '*.bank', 'vietcombank.com.vn', 'techcombank.com.vn',
-    'mbbank.com.vn', 'tpb.vn', 'vpbank.com.vn', 'acb.com.vn', 'bidv.com.vn', 'vietinbank.vn', 'momo.vn', 'zalopay.vn',
-    'paypal.com', 'localhost', '127.0.0.1'],
+  excludeSites: [],            // danh sách riêng của người dùng (thêm vào BUILTIN_EXCLUDE)
 };
 
 // ------------------------------------------------------------------ GM
@@ -60,29 +83,45 @@ function parseHeaders(s) {
   return o;
 }
 
-/** Gọi mạng qua GM.xmlHttpRequest (bỏ qua CORS). rt: '' | 'arraybuffer' | 'blob'. Trả {status, text, response, type, headers, url}. */
+const tagOf = (v) => Object.prototype.toString.call(v);
+/** ArrayBuffer có thể đến từ "realm" khác (iOS Userscripts / Firefox Xray) -> không dùng instanceof. */
+function toArrayBuffer(v) {
+  if (!v || typeof v !== 'object') return null;
+  const t = tagOf(v);
+  if (t === '[object ArrayBuffer]') return v;
+  if (ArrayBuffer.isView(v) || (typeof v.byteLength === 'number' && v.buffer && tagOf(v.buffer) === '[object ArrayBuffer]')) return v.buffer.slice(v.byteOffset || 0, (v.byteOffset || 0) + v.byteLength);
+  return null;
+}
+const isBlob = (v) => !!v && typeof v === 'object' && /^\[object (Blob|File)\]$/.test(tagOf(v));
+
+/** Gọi mạng qua GM.xmlHttpRequest (bỏ qua CORS). rt: '' | 'arraybuffer' | 'blob'. Trả {status, text, response, type, headers, url}.
+ *  Có đồng hồ canh riêng (timeout + 5 s): trình quản lý không gọi lại thì vẫn thoát, hàng đợi không treo. */
 function gmHttp(o) {
   return new Promise((resolve, reject) => {
+    let settled = false, req = null, wd = 0;
+    const timeout = o.timeout || 30000;
+    const fin = (fn, v) => { if (settled) return; settled = true; clearTimeout(wd); fn(v); };
+    wd = setTimeout(() => { try { if (req && typeof req.abort === 'function') req.abort(); } catch (e) { /* bỏ qua */ } fin(reject, new Error('quá thời gian')); }, timeout + 5000);
     const done = (r) => {
       const headers = parseHeaders(r.responseHeaders);
-      resolve({ status: r.status, text: r.responseText, response: r.response, type: headers['content-type'] || '', headers, url: r.finalUrl || o.url });
+      fin(resolve, { status: r.status, text: r.responseText, response: r.response, type: headers['content-type'] || '', headers, url: r.finalUrl || o.url });
     };
     const d = {
-      method: o.method || 'GET', url: o.url, headers: o.headers || {}, data: o.data, timeout: o.timeout || 30000,
+      method: o.method || 'GET', url: o.url, headers: o.headers || {}, data: o.data, timeout,
       responseType: o.rt || undefined, anonymous: !!o.anonymous,
-      onload: done, onerror: () => reject(new Error('lỗi mạng')), ontimeout: () => reject(new Error('quá thời gian')),
-      onabort: () => reject(new Error('đã huỷ')),
+      onload: done, onerror: () => fin(reject, new Error('lỗi mạng')), ontimeout: () => fin(reject, new Error('quá thời gian')),
+      onabort: () => fin(reject, new Error('đã huỷ')),
     };
-    if (o.onprogress) d.onprogress = (p) => o.onprogress(p.loaded, p.total || p.totalSize || 0);
+    if (o.onprogress) d.onprogress = (p) => { if (!settled) o.onprogress(p.loaded, p.total || p.totalSize || 0); };
     if (!GMX.xhr) {   // chạy ngoài trình quản lý userscript (test): fetch thẳng
       fetch(o.url, { method: d.method, headers: d.headers, body: d.data }).then(async (r) => {
         const rt = o.rt === 'arraybuffer' ? await r.arrayBuffer() : o.rt === 'blob' ? await r.blob() : null;
         const text = o.rt ? undefined : await r.text();
-        resolve({ status: r.status, text, response: rt === null ? text : rt, type: r.headers.get('content-type') || '', headers: {}, url: r.url });
-      }, reject);
+        fin(resolve, { status: r.status, text, response: rt === null ? text : rt, type: r.headers.get('content-type') || '', headers: {}, url: r.url });
+      }, (e) => fin(reject, e));
       return;
     }
-    try { GMX.xhr(d); } catch (e) { reject(e); }
+    try { req = GMX.xhr(d); } catch (e) { fin(reject, e); }
   });
 }
 
@@ -95,22 +134,33 @@ const Settings = {
     let s = {};
     try { s = typeof got === 'string' ? JSON.parse(got) : (got || {}); } catch (e) { s = {}; }
     this.v = Object.assign({}, DEFAULTS, s);
-    if (!Array.isArray(this.v.excludeSites)) this.v.excludeSites = DEFAULTS.excludeSites.slice();
+    if (!Array.isArray(this.v.excludeSites)) this.v.excludeSites = [];
+    this.v.cdnBase = safeBase(this.v.cdnBase); this.v.ortBase = safeBase(this.v.ortBase);
     const op = Number(this.v.opacity);
     this.v.opacity = Number.isFinite(op) ? Math.min(1, Math.max(0.3, op)) : DEFAULTS.opacity;
     return this.v;
   },
   async save(patch) {
     const prev = this.v;
+    patch = Object.assign({}, patch);
+    if ('cdnBase' in patch) patch.cdnBase = safeBase(patch.cdnBase);
+    if ('ortBase' in patch) patch.ortBase = safeBase(patch.ortBase);
     this.v = Object.assign({}, prev, patch);
     await GMX.set('settings', JSON.stringify(this.v));
     this.listeners.forEach((f) => { try { f(this.v, prev); } catch (e) { console.warn('[TAS]', e); } });
   },
   onChange(f) { this.listeners.push(f); },
-  cdn() { const b = this.v.cdnBase || CDN_BASE_DEFAULT; return b.endsWith('/') ? b : b + '/'; },
-  ort() { const b = this.v.ortBase || ORT_BASE_DEFAULT; return b.endsWith('/') ? b : b + '/'; },
+  cdn() { const b = safeBase(this.v.cdnBase) || CDN_BASE_DEFAULT; return b.endsWith('/') ? b : b + '/'; },
+  ort() { const b = safeBase(this.v.ortBase) || ORT_BASE_DEFAULT; return b.endsWith('/') ? b : b + '/'; },
 };
 
+/** Trang bị loại khỏi chế độ TỰ dịch: danh sách có sẵn (thư/ngân hàng/thanh toán/chat, IP nội bộ, .local...) + danh sách của người dùng. */
+function autoExcluded(host) {
+  const u = Settings.v.excludeSites;
+  if (hostMatches(host, u)) return true;
+  if (Settings.v.excludeBuiltin === false) return false;
+  return isPrivateHost(host) || hostMatches(host, BUILTIN_EXCLUDE);
+}
 function hostMatches(host, list) {
   host = String(host || '').toLowerCase();
   return (list || []).some((raw) => {
@@ -153,6 +203,31 @@ const IDB = (() => {
     async del(s, k) { try { await tx(s, 'readwrite', (o) => o.delete(k)); } catch (e) { /* bỏ qua */ } },
     async clear(s) { try { await tx(s, 'readwrite', (o) => o.clear()); } catch (e) { /* bỏ qua */ } },
     async count(s) { try { return await tx(s, 'readonly', (o) => o.count()); } catch (e) { return 0; } },
+    /** Giữ kho `s` dưới maxN mục và maxBytes (ước lượng): xoá mục cũ nhất (theo .ts; mục không có ts bị xoá trước) tới 80% hạn mức. */
+    async sweep(s, maxN, maxBytes) {
+      try {
+        const rows = await tx(s, 'readonly', (o) => {
+          const out = []; const req = o.openCursor();
+          req.onsuccess = () => {
+            const c = req.result;
+            if (!c) return;
+            const v = c.value;
+            const ts = v && typeof v === 'object' && v.ts ? v.ts : 0;
+            const size = typeof v === 'string' ? v.length * 2 : (v && v.t ? v.t.length * 2 + 40 : JSON.stringify(v || '').length * 2);
+            out.push([c.key, ts, size]);
+            c.continue();
+          };
+          return { result: out };
+        });
+        let n = rows.length, bytes = rows.reduce((a, r) => a + r[2], 0);
+        if (n <= maxN && bytes <= maxBytes) return 0;
+        rows.sort((a, b) => a[1] - b[1]);
+        const kill = [];
+        for (const r of rows) { if (n <= maxN * 0.8 && bytes <= maxBytes * 0.8) break; kill.push(r[0]); n--; bytes -= r[2]; }
+        await tx(s, 'readwrite', (o) => { for (const k of kill) o.delete(k); });
+        return kill.length;
+      } catch (e) { return 0; }
+    },
   };
 })();
 
@@ -167,41 +242,83 @@ function hash53(str) {   // cyrb53 — khoá ngắn cho bộ nhớ chữ
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-// ------------------------------------------------------------------ tải dữ liệu / model (có cache IDB)
+// ------------------------------------------------------------------ tải dữ liệu / model
 const inflight = {};
-/** kind: 'models' | 'data'. as: 'buf' | 'text'. Trả ArrayBuffer / string. */
+const withV = (url, v) => url + (url.includes('?') ? '&' : '?') + 'v=' + v;
+
+/** fetch thường (jsDelivr trả ACAO *): không cookie, không Referer, đọc dần để báo tiến độ, tự huỷ nếu đứng hình 30 s. */
+async function fetchBuf(url, as, onprogress) {
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  let stall = 0;
+  const arm = () => { clearTimeout(stall); stall = setTimeout(() => { if (ac) ac.abort(); }, 30000); };
+  arm();
+  try {
+    const r = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ac ? ac.signal : undefined });
+    if (r.status !== 200) throw new Error('HTTP ' + r.status);
+    if (as === 'text') return await r.text();
+    const total = Number(r.headers.get('content-length')) || 0;
+    if (!r.body || !r.body.getReader || !onprogress) return await r.arrayBuffer();
+    const rd = r.body.getReader();
+    const parts = []; let got = 0;
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      parts.push(value); got += value.length; arm();
+      onprogress(got, total);
+    }
+    const out = new Uint8Array(got); let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out.buffer;
+  } finally { clearTimeout(stall); }
+}
+
+/** kind: 'models' | 'data'. as: 'buf' | 'text'. Trả ArrayBuffer / string.
+ *  Thứ tự: IndexedDB của trang (data luôn; models chỉ khi bật "storeModels") -> fetch thường -> GM.xmlHttpRequest. */
 async function cachedGet(kind, name, url, as, onprogress) {
   const key = (kind === 'models' ? MODEL_VERSION : DATA_VERSION) + ':' + name;
-  const hit = await IDB.get(kind, key);
-  if (hit !== undefined && hit !== null) return hit;
+  const persist = kind !== 'models' || !!Settings.v.storeModels;
+  if (persist) {
+    const hit = await IDB.get(kind, key);
+    if (hit !== undefined && hit !== null) return hit;
+  }
   const fk = kind + key;
   if (inflight[fk]) return inflight[fk];
   inflight[fk] = (async () => {
-    const r = await gmHttp({ url, rt: as === 'buf' ? 'arraybuffer' : undefined, timeout: 180000, onprogress });
-    if (r.status !== 200) throw new Error(`tải ${name}: HTTP ${r.status}`);
-    let v = as === 'buf' ? r.response : r.text;
-    if (as === 'buf' && !(v instanceof ArrayBuffer)) {
-      if (v && v.buffer instanceof ArrayBuffer) v = v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
-      else throw new Error(`tải ${name}: trình quản lý userscript không trả dữ liệu nhị phân`);
+    let v = null, lastErr = null;
+    try { v = await fetchBuf(url, as, onprogress); } catch (e) { lastErr = e; v = null; }
+    if (v === null || v === undefined) {
+      const r = await gmHttp({ url, rt: as === 'buf' ? 'arraybuffer' : undefined, timeout: 180000, onprogress, anonymous: true });
+      if (r.status !== 200) throw new Error(`tải ${name}: HTTP ${r.status}${lastErr ? ' (fetch: ' + lastErr.message + ')' : ''}`);
+      v = as === 'buf' ? r.response : r.text;
+      if (as === 'buf') {
+        const ab = toArrayBuffer(v);
+        if (!ab) throw new Error(`tải ${name}: trình quản lý userscript không trả dữ liệu nhị phân`);
+        v = ab;
+      }
     }
     if (as === 'buf' && v.byteLength < 1000) throw new Error(`tải ${name}: file quá nhỏ (${v.byteLength} B)`);
-    await IDB.set(kind, key, v);
+    if (persist) await IDB.set(kind, key, v);
     return v;
   })().finally(() => { delete inflight[fk]; });
   return inflight[fk];
 }
 
-const loadData = (name) => cachedGet('data', name, Settings.cdn() + 'data/' + name, 'text').then((t) => JSON.parse(t));
+const loadData = (name) => cachedGet('data', name, withV(Settings.cdn() + 'data/' + name, DATA_VERSION), 'text').then((t) => JSON.parse(t));
 
 // ------------------------------------------------------------------ OCR host
+// Web Worker chỉ là tối ưu (cuộn mượt hơn): dựng từ blob nên có thể bị CSP / trình quản lý chặn -> phải báo "hello" trong 4 s, không thì
+// chuyển sang luồng chính (nhường luồng giữa các bước). onnxruntime-web đã nhúng glue (không import()), wasm đưa qua wasmBinary.
 const WORKER_GLUE = `
-let eng = null;
+postMessage({ hello: true });
+self.addEventListener('unhandledrejection', (ev) => postMessage({ log: 'unhandledrejection ' + String(ev.reason && (ev.reason.stack || ev.reason)) }));
+let eng = null, last = null;
 onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.t === 'init') {
       ort.env.wasm.numThreads = 1;
-      ort.env.wasm.wasmPaths = { mjs: m.mjs, wasm: m.wasm };
+      ort.env.wasm.proxy = false;
+      ort.env.wasm.wasmBinary = new Uint8Array(m.wasm);
       eng = createOcrEngine(ort);
       await eng.init({ det: m.det });
       postMessage({ id: m.id, ok: true });
@@ -209,7 +326,8 @@ onmessage = async (e) => {
       await eng.addRec(m.name, m.buf, m.dict);
       postMessage({ id: m.id, ok: true });
     } else if (m.t === 'run') {
-      const r = await eng.run({ rgba: new Uint8ClampedArray(m.rgba), w: m.w, h: m.h, lang: m.lang, maxSide: m.maxSide });
+      if (!m.again) last = { rgba: new Uint8ClampedArray(m.rgba), w: m.w, h: m.h, lang: m.lang, hint: m.hint, maxSide: m.maxSide };
+      const r = await eng.run(last);
       postMessage({ id: m.id, ok: true, r });
     }
   } catch (err) { postMessage({ id: m.id, ok: false, err: String((err && err.message) || err) }); }
@@ -220,44 +338,51 @@ const Ocr = (() => {
   let booting = null;
   const loaded = { ch: false, ko: false };
   let status = () => {};
-  let mjsUrl = '', wasmUrl = '';
 
   function mkWorker() {
-    const src = ORT_SRC + '\n;' + createOcrEngine.toString() + '\n' + WORKER_GLUE;
+    const src = __tasOrtFactory.toString() + '\n' + __tasOrt.toString() + '\nconst ort = __tasOrt.call(globalThis);\n' + createOcrEngine.toString() + '\n' + WORKER_GLUE;
     const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
     const w = new Worker(url);
     const pending = new Map();
-    let seq = 0;
+    let seq = 0, helloRes = null;
+    const hello = new Promise((res) => { helloRes = res; });
     w.onmessage = (e) => {
+      if (e.data && e.data.hello) { helloRes(true); return; }
+      if (e.data && e.data.log) { console.warn('[TAS] worker:', e.data.log); return; }
       const p = pending.get(e.data.id);
       if (!p) return;
       pending.delete(e.data.id);
       if (e.data.ok) p.res(e.data); else p.rej(new Error(e.data.err));
     };
-    w.onerror = (e) => { const err = new Error('worker: ' + (e.message || 'lỗi')); for (const p of pending.values()) p.rej(err); pending.clear(); };
+    w.onerror = (e) => { const err = new Error('worker: ' + (e.message || 'lỗi')); for (const p of pending.values()) p.rej(err); pending.clear(); helloRes(false); };
     return {
       mode: 'worker',
+      alive: (ms) => Promise.race([hello, new Promise((r) => setTimeout(() => r(false), ms))]),
       call(t, payload, transfer) {
         return new Promise((res, rej) => { const id = ++seq; pending.set(id, { res, rej }); w.postMessage(Object.assign({ t, id }, payload), transfer || []); });
       },
-      kill() { w.terminate(); },
+      kill() { try { w.terminate(); URL.revokeObjectURL(url); } catch (e) { /* bỏ qua */ } },
     };
   }
 
   function mkInline() {
-    let eng = null;
+    let eng = null, last = null;
     return {
       mode: 'main',
       async call(t, p) {
         if (t === 'init') {
           ort.env.wasm.numThreads = 1;
-          ort.env.wasm.wasmPaths = { mjs: p.mjs, wasm: p.wasm };
+          ort.env.wasm.proxy = false;
+          ort.env.wasm.wasmBinary = new Uint8Array(p.wasm);
           eng = createOcrEngine(ort);
-          await eng.init({ det: p.det });
+          await eng.init({ det: p.det, yieldMain: true });
           return {};
         }
         if (t === 'rec') { await eng.addRec(p.name, p.buf, p.dict); return {}; }
-        if (t === 'run') return { r: await eng.run({ rgba: new Uint8ClampedArray(p.rgba), w: p.w, h: p.h, lang: p.lang, maxSide: p.maxSide }) };
+        if (t === 'run') {
+          if (!p.again) last = { rgba: new Uint8ClampedArray(p.rgba), w: p.w, h: p.h, lang: p.lang, hint: p.hint, maxSide: p.maxSide };
+          return { r: await eng.run(last) };
+        }
         throw new Error('lệnh lạ');
       },
     };
@@ -268,26 +393,23 @@ const Ocr = (() => {
   async function boot() {
     const base = Settings.cdn(), ob = Settings.ort();
     status('Tải bộ chạy OCR…');
-    const [mjsBuf, wasmBuf] = await Promise.all([
-      cachedGet('models', 'ort-wasm-simd-threaded.mjs', ob + 'ort-wasm-simd-threaded.mjs', 'buf'),
-      cachedGet('models', 'ort-wasm-simd-threaded.wasm', ob + 'ort-wasm-simd-threaded.wasm', 'buf', pct('Tải bộ chạy OCR')),
-    ]);
+    const wasmBuf = await cachedGet('models', 'ort-wasm-simd-threaded.wasm', ob + 'ort-wasm-simd-threaded.wasm', 'buf', pct('Tải bộ chạy OCR'));
     status('Tải model phát hiện chữ…');
-    const det = await cachedGet('models', 'det_ppocrv5_mobile.onnx', base + 'models/det_ppocrv5_mobile.onnx', 'buf', pct('Tải model phát hiện chữ'));
-    mjsUrl = URL.createObjectURL(new Blob([mjsBuf], { type: 'text/javascript' }));
-    wasmUrl = URL.createObjectURL(new Blob([wasmBuf], { type: 'application/wasm' }));
+    const det = await cachedGet('models', 'det_ppocrv5_mobile.onnx', withV(base + 'models/det_ppocrv5_mobile.onnx', MODEL_VERSION), 'buf', pct('Tải model phát hiện chữ'));
     let be = null;
-    if (typeof Worker === 'function' && typeof ORT_SRC === 'string' && !Settings.v.noWorker) {
+    if (typeof Worker === 'function' && !Settings.v.noWorker) {
       try {
         be = mkWorker();
-        await Promise.race([be.call('init', { mjs: mjsUrl, wasm: wasmUrl, det: det.slice(0) }), new Promise((_, rej) => setTimeout(() => rej(new Error('worker quá chậm')), 60000))]);
+        if (!(await be.alive(4000))) throw new Error('worker không khởi động');
+        const w2 = wasmBuf.slice(0), d2 = det.slice(0);
+        await Promise.race([be.call('init', { wasm: w2, det: d2 }, [w2, d2]), new Promise((_, rej) => setTimeout(() => rej(new Error('worker quá chậm')), 60000))]);
       } catch (e) {
         console.warn('[TAS] OCR worker lỗi, chuyển sang luồng chính:', e && e.message);
         if (be && be.kill) be.kill();
         be = null;
       }
     }
-    if (!be) { be = mkInline(); await be.call('init', { mjs: mjsUrl, wasm: wasmUrl, det }); }
+    if (!be) { be = mkInline(); await be.call('init', { wasm: wasmBuf, det }); }
     backend = be;
     return be;
   }
@@ -298,8 +420,8 @@ const Ocr = (() => {
     const lab = name === 'ko' ? 'Tải model đọc chữ Hàn' : 'Tải model đọc chữ Trung/Nhật/Anh';
     status(lab + '…');
     const [buf, dict] = await Promise.all([
-      cachedGet('models', `rec_${name}_ppocrv5_mobile.onnx`, `${base}models/rec_${name}_ppocrv5_mobile.onnx`, 'buf', pct(lab)),
-      cachedGet('models', `dict_${name}_ppocrv5.txt`, `${base}models/dict_${name}_ppocrv5.txt`, 'text'),
+      cachedGet('models', `rec_${name}_ppocrv5_mobile.onnx`, withV(`${base}models/rec_${name}_ppocrv5_mobile.onnx`, MODEL_VERSION), 'buf', pct(lab)),
+      cachedGet('models', `dict_${name}_ppocrv5.txt`, withV(`${base}models/dict_${name}_ppocrv5.txt`, MODEL_VERSION), 'text'),
     ]);
     await backend.call('rec', { name, buf, dict }, backend.mode === 'worker' ? [buf] : []);
     loaded[name] = true;
@@ -313,13 +435,16 @@ const Ocr = (() => {
       await ensureRec(lang === 'ko' ? 'ko' : 'ch');
       status('');
     },
-    /** rgba: Uint8ClampedArray (sẽ bị chuyển sang worker). Trả {blocks, used, ms}. */
-    async run(rgba, w, h, lang, maxSide) {
-      await this.ready(lang);
-      const l2 = (lang === 'ko' || lang === 'auto') ? lang : 'zh';
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const res = await backend.call('run', { rgba: rgba.buffer, w, h, lang: l2, maxSide });
-        if (res.r && res.r.needKo) { await ensureRec('ko'); status(''); continue; }
+    /** rgba: Uint8ClampedArray (chuyển sang worker). lang: 'auto' | 'ko' | 'zh' | 'ja' | 'en';
+     *  hint: 'ko' | 'ch' | '' — chỉ là gợi ý model thử trước, mỗi lát vẫn tự kiểm lại. Trả {blocks, used, avg, ms}. */
+    async run(rgba, w, h, lang, maxSide, hint) {
+      await this.ready(lang === 'auto' ? (hint === 'ko' ? 'ko' : 'ch') : lang);
+      const l2 = (lang === 'ko' || lang === 'auto' || lang === 'en') ? lang : 'zh';
+      const buf = rgba.buffer;
+      let again = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const res = await backend.call('run', again ? { again: true } : { rgba: buf, w, h, lang: l2, hint: hint || '', maxSide }, !again && backend.mode === 'worker' ? [buf] : []);
+        if (res.r && res.r.need) { await ensureRec(res.r.need); status(''); again = true; continue; }
         return res.r;
       }
       throw new Error('OCR không ra kết quả');
