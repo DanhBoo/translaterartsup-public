@@ -23,4 +23,5 @@
 
 - Commit nhỏ, message tiếng Anh dạng `area: change` (vd `novel: add kakuyomu rules`).
 - `.venv/`, `data/cache.sqlite`, `data/raw/`, `data/tessdata/` nằm trong `.gitignore`.
+- Hai repo: `origin` = DanhBoo/translaterartsup (private, đủ lịch sử); `public` = DanhBoo/translaterartsup-public (mỗi lần phát hành là một commit snapshot). Đẩy public bằng `tools/publish_public.sh "message"` sau khi đã push origin. Trước khi publish: không có nội dung bản quyền của bên thứ ba (trang truyện thật, ảnh truyện) trong cây file.
 - Secret (API key) đặt trong `.env`, đọc qua `config.py`, `.env` nằm trong `.gitignore`.

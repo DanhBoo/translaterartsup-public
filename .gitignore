@@ -12,3 +12,4 @@ data/models/
 .chrome-debug-profile/
 *.log
 .chrome-debug-profile-h/
+.backup/
