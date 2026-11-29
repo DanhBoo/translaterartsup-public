@@ -13,3 +13,4 @@ data/models/
 *.log
 .chrome-debug-profile-h/
 .backup/
+userscript/vendor/ort/

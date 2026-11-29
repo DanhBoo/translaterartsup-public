@@ -1,0 +1,227 @@
+/* TranslaterArtSup mobile — giao diện: nút nổi kéo được (shadow DOM kín), bảng cài đặt, thông báo. Không dùng innerHTML. */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'style') el.style.cssText = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+
+const LANG_NAMES = [['vi', 'Tiếng Việt'], ['en', 'English'], ['zh-CN', '中文 (giản thể)'], ['zh-TW', '中文 (phồn thể)'], ['ja', '日本語'],
+  ['ko', '한국어'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['ru', 'Русский'], ['th', 'ไทย'], ['id', 'Indonesia'],
+  ['pt', 'Português'], ['it', 'Italiano']];
+
+const UI_CSS = `
+:host { all: initial; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+.root { --bg: #fff; --fg: #1c1c1e; --mut: #6b7280; --line: rgba(0,0,0,.12); --acc: #2563eb; --card: #f3f4f6;
+  --btn: rgba(255,255,255,.92); --btnfg: #1c1c1e;
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg); }
+@media (prefers-color-scheme: dark) { .root { --bg: #1c1c1e; --fg: #f2f2f7; --mut: #9ca3af; --line: rgba(255,255,255,.16);
+  --acc: #60a5fa; --card: #2c2c2e; --btn: rgba(44,44,46,.94); --btnfg: #f2f2f7; } }
+.fab { position: fixed; z-index: 2147483647; width: 50px; height: 50px; border-radius: 50%; background: var(--btn); color: var(--btnfg);
+  display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px; user-select: none; -webkit-user-select: none;
+  touch-action: none; box-shadow: 0 2px 10px rgba(0,0,0,.35), 0 0 0 1px var(--line); opacity: .82; transition: opacity .2s, background .2s, transform .15s; cursor: pointer; }
+.fab.drag { transition: none; opacity: 1; transform: scale(1.06); }
+.fab:active, .fab.peeking { opacity: 1; }
+.fab .core { pointer-events: none; font-size: 15px; }
+.fab.working .core { font-size: 11px; }
+.fab.working::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 3px solid var(--acc); border-top-color: transparent; animation: sp .9s linear infinite; pointer-events: none; }
+.fab.translated { background: var(--acc); color: #fff; opacity: .92; }
+.fab.error { background: #dc2626; color: #fff; }
+.fab.peeking { background: #f59e0b; color: #000; }
+@keyframes sp { to { transform: rotate(360deg); } }
+.gear { position: fixed; z-index: 2147483647; width: 26px; height: 26px; border-radius: 50%; background: var(--btn); color: var(--btnfg); font-size: 14px;
+  display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 5px rgba(0,0,0,.3), 0 0 0 1px var(--line); opacity: .72; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.toast { position: fixed; z-index: 2147483647; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: 88vw;
+  background: rgba(20,20,22,.92); color: #fff; padding: 9px 14px; border-radius: 14px; font-size: 13px; text-align: center; pointer-events: none;
+  box-shadow: 0 2px 12px rgba(0,0,0,.4); }
+.scrim { position: fixed; inset: 0; z-index: 2147483647; background: rgba(0,0,0,.35); }
+.sheet { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; max-height: 82vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  background: var(--bg); color: var(--fg); border-radius: 18px 18px 0 0; padding: 14px 16px calc(20px + env(safe-area-inset-bottom));
+  box-shadow: 0 -4px 24px rgba(0,0,0,.35); max-width: 560px; margin: 0 auto; }
+.sheet h2 { margin: 0 0 4px; font-size: 17px; }
+.sheet .sub { color: var(--mut); font-size: 12px; margin-bottom: 10px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.row .lbl { flex: 1; min-width: 0; } .lbl small { display: block; display: block; color: var(--mut); font-size: 12px; }
+select, input[type=text], textarea { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; max-width: 52%; }
+textarea { width: 100%; max-width: 100%; min-height: 70px; } .block { display: block; padding: 10px 0; border-top: 1px solid var(--line); } .block .lbl { margin-bottom: 6px; }
+input[type=range] { width: 46%; }
+.sw { position: relative; width: 46px; height: 28px; flex: none; }
+.sw input { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; }
+.sw i { position: absolute; inset: 0; border-radius: 14px; background: var(--line); transition: background .2s; pointer-events: none; }
+.sw i::after { content: ''; position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .2s; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+.sw input:checked + i { background: var(--acc); } .sw input:checked + i::after { transform: translateX(18px); }
+.btns { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 0 2px; border-top: 1px solid var(--line); }
+button.b { font: inherit; font-weight: 600; border: 0; border-radius: 12px; padding: 10px 14px; background: var(--card); color: var(--fg); }
+button.b.pri { background: var(--acc); color: #fff; }
+details { border-top: 1px solid var(--line); padding: 8px 0; } summary { font-weight: 600; color: var(--mut); }
+.credits { font-size: 11.5px; color: var(--mut); line-height: 1.5; } .credits a { color: var(--acc); }
+`;
+
+const UI = (() => {
+  let host = null, root = null, wrap = null, fab = null, core = null, gear = null, sheetEl = null, scrim = null, toastEl = null, toastTimer = 0;
+  const cb = { tap: () => {}, peek: () => {}, imagesNow: () => {}, clear: async () => '' };
+  let pos = { side: 'r', y: 0.7 };
+  const POS_KEY = 'pos:' + location.hostname;
+  let state = 'idle';
+  let info = { engine: '', ocr: '', mode: '' };
+
+  function place() {
+    const W = window.innerWidth, Hh = window.innerHeight, S = 50;
+    const y = Math.min(Hh - S - 8, Math.max(8, pos.y * Hh));
+    fab.style.top = y + 'px';
+    fab.style.left = pos.side === 'l' ? '6px' : (W - S - 6) + 'px';
+    gear.style.top = (y - 20) + 'px';
+    gear.style.left = pos.side === 'l' ? '18px' : (W - 26 - 18) + 'px';
+  }
+
+  function mount() {
+    if (host) return;
+    host = document.createElement('div');
+    host.setAttribute('data-tas', 'ui');
+    host.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;';
+    root = host.attachShadow({ mode: 'closed' });
+    wrap = h('div', { class: 'root' });
+    core = h('div', { class: 'core', text: '文' });
+    fab = h('div', { class: 'fab', role: 'button', 'aria-label': 'Dịch trang' }, core);
+    gear = h('div', { class: 'gear', role: 'button', 'aria-label': 'Cài đặt dịch', text: '⚙' });
+    wrap.append(h('style', { text: UI_CSS }), fab, gear);
+    root.append(wrap);
+    (document.documentElement || document.body).append(host);
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('orientationchange', () => setTimeout(place, 300));
+    bindDrag();
+    gear.addEventListener('click', (e) => { e.stopPropagation(); openSheet(); });
+    GMX.get(POS_KEY, null).then((p) => { if (p && (p.side === 'l' || p.side === 'r') && p.y > 0 && p.y < 1) { pos = p; place(); } });
+  }
+
+  function bindDrag() {
+    let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, down = false, peeking = false, timer = 0, pid = -1;
+    fab.addEventListener('pointerdown', (e) => {
+      down = true; moved = false; peeking = false; pid = e.pointerId;
+      sx = e.clientX; sy = e.clientY;
+      const r = fab.getBoundingClientRect(); ox = r.left; oy = r.top;
+      try { fab.setPointerCapture(pid); } catch (_) { /* bỏ qua */ }
+      timer = setTimeout(() => { if (down && !moved) { peeking = true; fab.classList.add('peeking'); cb.peek(true); } }, 450);
+      e.preventDefault();
+    });
+    fab.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) > 9) { moved = true; clearTimeout(timer); fab.classList.add('drag'); }
+      if (moved) {
+        fab.style.left = (ox + dx) + 'px'; fab.style.top = (oy + dy) + 'px';
+        gear.style.left = (ox + dx + 12) + 'px'; gear.style.top = (oy + dy - 20) + 'px';
+      }
+    });
+    const end = (e) => {
+      if (!down) return;
+      down = false; clearTimeout(timer);
+      try { fab.releasePointerCapture(pid); } catch (_) { /* bỏ qua */ }
+      fab.classList.remove('drag');
+      if (peeking) { fab.classList.remove('peeking'); cb.peek(false); return; }
+      if (moved && e.type === 'pointerup') {
+        const r = fab.getBoundingClientRect();
+        pos = { side: r.left + 25 < window.innerWidth / 2 ? 'l' : 'r', y: Math.min(0.95, Math.max(0.03, r.top / window.innerHeight)) };
+        place(); GMX.set(POS_KEY, pos);
+      } else if (!moved && e.type === 'pointerup') cb.tap();
+      else place();
+    };
+    fab.addEventListener('pointerup', end);
+    fab.addEventListener('pointercancel', end);
+    fab.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  function setState(s, label) {
+    state = s;
+    if (!fab) return;
+    fab.classList.remove('working', 'translated', 'error');
+    if (s !== 'idle') fab.classList.add(s);
+    core.textContent = label || (s === 'error' ? '!' : s === 'translated' ? '✓' : '文');
+  }
+  function setTitle(t) { if (fab) fab.title = t; }
+
+  function toast(msg, ms) {
+    if (!wrap) return;
+    if (toastEl) toastEl.remove();
+    clearTimeout(toastTimer);
+    if (!msg) { toastEl = null; return; }
+    toastEl = h('div', { class: 'toast', text: msg });
+    wrap.append(toastEl);
+    if (ms !== 0) toastTimer = setTimeout(() => { if (toastEl) toastEl.remove(); toastEl = null; }, ms || 3200);
+  }
+
+  function closeSheet() { if (sheetEl) { sheetEl.remove(); scrim.remove(); sheetEl = scrim = null; } }
+
+  function sw(key, label, sub) {
+    const inp = h('input', { type: 'checkbox' });
+    inp.checked = !!Settings.v[key];
+    inp.addEventListener('change', () => Settings.save({ [key]: inp.checked }));
+    return h('div', { class: 'row' }, h('div', { class: 'lbl' }, label, sub && h('small', { text: sub })), h('label', { class: 'sw' }, inp, h('i')));
+  }
+  function sel(key, label, opts, sub) {
+    const s = h('select', {}, opts.map(([v, t]) => h('option', { value: v, text: t })));
+    s.value = String(Settings.v[key]);
+    s.addEventListener('change', () => Settings.save({ [key]: key === 'maxSide' ? Number(s.value) : s.value }));
+    return h('div', { class: 'row' }, h('div', { class: 'lbl' }, label, sub && h('small', { text: sub })), s);
+  }
+
+  function openSheet() {
+    if (sheetEl) { closeSheet(); return; }
+    scrim = h('div', { class: 'scrim', onclick: closeSheet });
+    const op = h('input', { type: 'range', min: '0.3', max: '1', step: '0.02' });
+    op.value = String(Settings.v.opacity);
+    op.addEventListener('input', () => Settings.save({ opacity: Number(op.value) }));
+    const ex = h('textarea', { spellcheck: 'false' });
+    ex.value = (Settings.v.excludeSites || []).join('\n');
+    ex.addEventListener('change', () => Settings.save({ excludeSites: ex.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean) }));
+    const cdn = h('input', { type: 'text', placeholder: CDN_BASE_DEFAULT, style: 'max-width:100%;width:100%' });
+    cdn.value = Settings.v.cdnBase || '';
+    cdn.addEventListener('change', () => Settings.save({ cdnBase: cdn.value.trim() }));
+    const clearBtn = h('button', { class: 'b', text: 'Xoá bộ nhớ dịch' });
+    clearBtn.addEventListener('click', async () => { clearBtn.textContent = 'Đang xoá…'; clearBtn.textContent = await cb.clear(); });
+    const imgBtn = h('button', { class: 'b pri', text: 'Dịch ảnh truyện trên trang này' });
+    imgBtn.addEventListener('click', () => { closeSheet(); cb.imagesNow(); });
+    sheetEl = h('div', { class: 'sheet' },
+      h('h2', { text: 'Dịch trang — TranslaterArtSup' }),
+      h('div', { class: 'sub', text: `v${TAS_VERSION} · ${info.mode ? 'OCR: ' + info.mode : 'OCR chưa nạp'}${info.engine ? ' · ' + info.engine : ''}` }),
+      sel('target', 'Dịch sang', LANG_NAMES),
+      sw('webTranslate', 'Dịch web', 'Tự dịch chữ trang khi không phải ngôn ngữ đích'),
+      sw('imageMode', 'Dịch cả ảnh truyện khi bấm nút', 'Đọc chữ trong ảnh bằng OCR ngay trên điện thoại'),
+      sw('autoImages', 'Tự dịch cả ảnh khi tự dịch', 'Tốn pin và ~30 MB tải lần đầu cho mỗi trang web'),
+      sel('engine', 'Máy dịch', [['google', 'Google Dịch'], ['microsoft', 'Microsoft (Edge)']]),
+      sel('ocrLang', 'Ngôn ngữ chữ trong ảnh', [['auto', 'Tự nhận diện'], ['ja', 'Nhật'], ['zh', 'Trung'], ['ko', 'Hàn'], ['en', 'Anh']]),
+      sel('glossary', 'Bộ thuật ngữ', [['', 'Không'], ['tien-hiep', 'Tiên hiệp'], ['murim', 'Võ lâm (Hàn)']], 'Tên riêng Trung tự đổi sang Hán-Việt'),
+      sel('maxSide', 'Chất lượng OCR', [['960', 'Nhanh (960 px)'], ['1280', 'Cân bằng (1280 px)'], ['1600', 'Chính xác (1600 px)']]),
+      h('div', { class: 'row' }, h('div', { class: 'lbl', text: 'Độ đục khung dịch' }), op),
+      h('div', { class: 'block' }, h('div', { class: 'lbl' }, 'Không tự dịch các trang', h('small', { text: 'Mỗi dòng một tên miền. Bấm nút tay vẫn dùng được.' })), ex),
+      h('div', { class: 'btns' }, imgBtn, clearBtn),
+      h('details', {}, h('summary', { text: 'Nâng cao' }),
+        sw('noWorker', 'OCR trên luồng chính', 'Chỉ bật nếu trang chặn Web Worker (OCR sẽ làm trang giật hơn)'),
+        h('div', { class: 'block' }, h('div', { class: 'lbl' }, 'Nguồn model & dữ liệu', h('small', { text: 'Thư mục chứa models/ và data/ (mặc định jsDelivr từ kho GitHub). Đổi rồi tải lại trang.' })), cdn)),
+      h('details', {}, h('summary', { text: 'Ghi công & quyền riêng tư' }),
+        h('div', { class: 'credits' },
+          h('p', { text: 'OCR chạy ngay trên máy bạn (onnxruntime-web, MIT; model PP-OCRv5 của PaddleOCR, Apache-2.0). Ảnh không bị gửi đi để đọc chữ.' }),
+          h('p', { text: 'Chữ đã đọc / chữ trên trang được gửi tới Google Dịch hoặc Microsoft (Edge) để dịch. Không có máy chủ riêng.' }),
+          h('p', { text: 'Âm Hán-Việt: Thiều Chửu / Trần Văn Chánh / hanviet-pinyin-wordlist (MIT) và CC-CEDICT (CC BY-SA 4.0) — dữ liệu phái sinh dùng lại theo cùng giấy phép CC BY-SA 4.0.' }))),
+    );
+    wrap.append(scrim, sheetEl);
+  }
+
+  return {
+    mount, setState, setTitle, toast, openSheet, closeSheet,
+    on(o) { Object.assign(cb, o); },
+    setInfo(i) { Object.assign(info, i); },
+    get state() { return state; },
+    get host() { return host; },
+    el() { return { fab, core, gear }; },
+  };
+})();

@@ -55,7 +55,7 @@ UX: lướt web bình thường → bấm nút nổi (kiểu AssistiveTouch) →
 
 | ID | Việc | Owner | Reviewer | Trạng thái | Bằng chứng |
 | --- | --- | --- | --- | --- | --- |
-| T19 | Bản điện thoại: userscript tự chứa (OCR trong trình duyệt + dịch trực tiếp), iPhone Safari (app Userscripts) + Android (Firefox/Violentmonkey, Edge) | frontend-dev#mobile | code-reviewer, test-runner | doing | |
+| T19 | Bản điện thoại: userscript tự chứa (OCR trong trình duyệt + dịch trực tiếp), iPhone Safari (app Userscripts) + Android (Firefox/Violentmonkey, Edge) | frontend-dev#mobile | code-reviewer, test-runner | review | userscript/ (src/*.js, build.mjs -> translaterartsup.user.js 212 KB, models/ PP-OCRv5 det 4,8 MB + rec ch 16,6 MB + rec ko 13,5 MB, Apache-2.0, LICENSES.md; data/ bản sao Hán-Việt+glossary) + docs/MOBILE.md. `node --check` OK. Test Chrome headless giả lập iPhone 390x844 DPR3 cảm ứng (userscript/test/run.mjs, GM shim qua CDP): fixtures 4 ảnh OK (worker); OCR trùng backend (ko_* khớp ko_truth, ja dọc/zh dọc/en đúng); chữ trang zh->vi có Hán-Việt tên riêng, khôi phục y hệt, bỏ input/code/notranslate; giữ nút = bản gốc, kéo nút, bảng cài đặt; cache IDB lần 2 0,5 s. Live comic.naver.com (36 ảnh, 55 s) + webtoons.com Tower of God (8 ảnh, 15 s). Ảnh docs/qc/screens/mobile-*.png. Chưa kiểm: Safari iOS thật / Firefox / Edge, WebGPU, vertical Nhật trên manga thật. |
 
 ## Ghi chú mở
 
