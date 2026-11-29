@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TranslaterArtSup — Dịch trang & truyện (điện thoại)
 // @namespace    translaterartsup
-// @version      0.1.4
+// @version      0.1.5
 // @description  Dịch chữ trên trang + dịch ảnh truyện (OCR ngay trên điện thoại, onnxruntime-web) sang tiếng Việt. Không cần máy chủ.
 // @author       TranslaterArtSup
 // @match        http://*/*
@@ -208,7 +208,8 @@ function createOcrEngine(ort) {
   let detSess = null;
   const recs = {};            // name -> {sess, dict}
   let yieldFn = null;         // luồng chính: nhường giữa các bước để trang còn cuộn được
-  let BATCH = 6;
+  let BATCH = 6, mainMax = 0;
+  let TILE = 224, MARGIN = 64, BAND = 96;   // luồng chính: det chạy theo dải TILE hàng (+ lề MARGIN), blit theo dải BAND hàng -> mỗi lần chặn luồng ngắn
 
   async function mkSession(buf) {
     return ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
@@ -216,13 +217,13 @@ function createOcrEngine(ort) {
 
   // ------------------------------------------------------------ tiền xử lý
   /** Cắt vùng [sx0,sy0,sx1,sy1) của RGBA, đổi cỡ bilinear về ow x oh, ghi vào dst (CHW, BGR) tại offset (dx cột, bề rộng dstW). */
-  function blit(rgba, W, H, sx0, sy0, sx1, sy1, ow, oh, dst, dstW, dx, mean, std) {
+  function blit(rgba, W, H, sx0, sy0, sx1, sy1, ow, oh, dst, dstW, dx, mean, std, ya, yb) {
     const plane = dstW * oh;
     const sw = sx1 - sx0, sh = sy1 - sy0;
     const kx = sw / ow, ky = sh / oh;
     const m0 = mean[0], m1 = mean[1], m2 = mean[2];
     const i0 = 1 / (255 * std[0]), i1 = 1 / (255 * std[1]), i2 = 1 / (255 * std[2]);
-    for (let y = 0; y < oh; y++) {
+    for (let y = ya || 0, ye = yb === undefined ? oh : yb; y < ye; y++) {
       let fy = (y + 0.5) * ky - 0.5 + sy0;
       if (fy < 0) fy = 0; else if (fy > H - 1) fy = H - 1;
       const y0 = fy | 0, y1 = y0 + 1 < H ? y0 + 1 : y0, wy = fy - y0;
@@ -247,25 +248,43 @@ function createOcrEngine(ort) {
 
   async function detect(rgba, W, H, maxSide) {
     let s = 1;
+    if (yieldFn && mainMax) maxSide = Math.min(maxSide, mainMax);
     const mx = Math.max(W, H), mn = Math.min(W, H);
     if (mx > maxSide) s = maxSide / mx;
     if (mn * s < 320 && mx * s < maxSide) s = Math.min(maxSide / mx, 320 / mn);   // ảnh nhỏ: phóng lên cho det thấy chữ
     const nw = Math.max(32, Math.round((W * s) / 32) * 32);
     const nh = Math.max(32, Math.round((H * s) / 32) * 32);
     const data = new Float32Array(3 * nw * nh);
-    blit(rgba, W, H, 0, 0, W, H, nw, nh, data, nw, 0, DET_MEAN, DET_STD);
-    if (yieldFn) await yieldFn();
-    const out = await detSess.run({ [detSess.inputNames[0]]: new ort.Tensor('float32', data, [1, 3, nh, nw]) });
-    if (yieldFn) await yieldFn();
-    const prob = out[detSess.outputNames[0]].data;
-    const dims = out[detSess.outputNames[0]].dims;
-    const ph = dims[dims.length - 2], pw = dims[dims.length - 1];
+    if (yieldFn) { for (let y0 = 0; y0 < nh; y0 += BAND) { blit(rgba, W, H, 0, 0, W, H, nw, nh, data, nw, 0, DET_MEAN, DET_STD, y0, Math.min(nh, y0 + BAND)); await yieldFn(); } }
+    else blit(rgba, W, H, 0, 0, W, H, nw, nh, data, nw, 0, DET_MEAN, DET_STD);
+    let prob, ph, pw;
+    if (yieldFn && nh > TILE + 2 * MARGIN) {
+      // Luồng chính: một lần session.run là MỘT khối đồng bộ (wasm 1 luồng) -> chạy theo dải hàng, ghép bản đồ xác suất, nhường luồng giữa các dải.
+      ph = nh; pw = nw; prob = new Float32Array(nw * nh);
+      for (let a = 0; a < nh; a += TILE) {
+        const b = Math.min(nh, a + TILE), ra = Math.max(0, a - MARGIN), rb = Math.min(nh, b + MARGIN), th = rb - ra;
+        const t = new Float32Array(3 * nw * th);
+        for (let ch = 0; ch < 3; ch++) t.set(data.subarray(ch * nw * nh + ra * nw, ch * nw * nh + rb * nw), ch * nw * th);
+        const o = (await detSess.run({ [detSess.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, th, nw]) }))[detSess.outputNames[0]];
+        if (o.dims[o.dims.length - 2] !== th || o.dims[o.dims.length - 1] !== nw) throw new Error('det: đầu ra lệch cỡ đầu vào');
+        prob.set(o.data.subarray((a - ra) * nw, (a - ra) * nw + (b - a) * nw), a * nw);
+        await yieldFn();
+      }
+    } else {
+      if (yieldFn) await yieldFn();
+      const out = await detSess.run({ [detSess.inputNames[0]]: new ort.Tensor('float32', data, [1, 3, nh, nw]) });
+      if (yieldFn) await yieldFn();
+      prob = out[detSess.outputNames[0]].data;
+      const dims = out[detSess.outputNames[0]].dims;
+      ph = dims[dims.length - 2]; pw = dims[dims.length - 1];
+    }
     const thr = 0.3, boxThr = 0.55, ratio = 1.5;
     const seen = new Uint8Array(pw * ph);
     const stack = new Int32Array(pw * ph);
     const boxes = [];
     const sx = W / pw, sy = H / ph;
     for (let i0 = 0; i0 < pw * ph; i0++) {
+      if (yieldFn && i0 && (i0 & 0x3ffff) === 0) await yieldFn();   // quét bản đồ ~1.4 M điểm: nhường luồng mỗi 262 k điểm
       if (seen[i0] || prob[i0] <= thr) continue;
       let sp = 0;
       stack[sp++] = i0; seen[i0] = 1;
@@ -341,6 +360,7 @@ function createOcrEngine(ort) {
       });
       if (yieldFn) await yieldFn();
       const out = await rec.sess.run({ [rec.sess.inputNames[0]]: new ort.Tensor('float32', data, [grp.length, 3, REC_H, maxW]) });
+      if (yieldFn) await yieldFn();
       const o = out[rec.sess.outputNames[0]];
       const T = o.dims[1], C = o.dims[2];
       const od = o.data;
@@ -505,7 +525,8 @@ function createOcrEngine(ort) {
 
   return {
     async init(o) {
-      if (o.yieldMain) { yieldFn = () => new Promise((r) => setTimeout(r, 0)); BATCH = 3; }
+      if (o.yieldMain) { yieldFn = () => new Promise((r) => setTimeout(r, 0)); BATCH = 1; if (o.tile) TILE = o.tile; }   // từng dòng một: mỗi lần run ngắn, nhường luồng giữa các dòng
+      if (o.mainMaxSide) mainMax = o.mainMaxSide;
       detSess = await mkSession(o.det);
       return true;
     },
@@ -765,6 +786,12 @@ function createTranslator(env) {
     return dataCache[name];
   }
 
+  async function dataText(name) {   // file văn bản (data/zh_words.txt ~430 KB): tải 1 lần, cache IndexedDB của trang
+    const k = 'text:' + name;
+    if (!(k in dataCache)) dataCache[k] = (env.loadText ? env.loadText(name) : Promise.resolve('')).catch(() => '');
+    return dataCache[k];
+  }
+
   // ------------------------------------------------------------ Hán-Việt
   const TONES = '̣̀́̉̃';
   function oldStyle(syl) {
@@ -892,72 +919,119 @@ function createTranslator(env) {
     return out.join('');
   }
 
-  // ------------------------------------------------------------ tự nhận tên riêng (zh)
+  // ------------------------------------------------------------ tự nhận tên riêng (zh) — port app/translator.detect_names
   const NAME_CTX = new Set([...'说道笑看问的和与对把被']);
   const NAME_CTX_ALL = new Set([...NAME_CTX, ...'：，。！？']);
-  const SUFFIXES = ['学院', '宗', '门', '派', '谷', '峰', '山', '城', '殿', '阁', '宫', '楼', '崖', '台', '府', '岛', '国'];
+  const SUFFIXES = ['学院', '宗', '门', '派', '谷', '峰', '山', '城', '殿', '阁', '宫', '楼', '崖', '台', '府', '岛', '国', '镇', '村', '寺', '庙', '堂', '洞', '诀', '丹', '功'];
+  const SFX_CHARS = SUFFIXES.join('');
+  const SFX_LONG = new Set(['诀', '丹', '功']);   // hậu tố dễ trùng từ thường: cần >= 3 chữ đứng trước
   const FUNC_FIRST = new Set([...'的了在是入进去到从被把和与对也都就还又']);
+  const WEAK_GIVEN = new Set([...'经自是不的了在有也都就还又和与对把被说道笑看问为之而以其此这那他她它你我着过吗呢吧啊么什者上下中里内外前后']);
+  const PRON = new Set([...'他她它你我']);
+  const TERM_END = new Set([...'级阶尊境层重界']);   // 王级 / 武尊 / 筑基境: thuật ngữ, để preset xử lý
+  const TITLES = ['大哥', '管事', '大叔', '大爷', '哥哥', '姐姐', '弟弟', '妹妹', '师兄', '师姐', '师弟', '师妹', '师父', '师尊', '长老', '公子', '小姐', '少爷', '掌门', '宗主', '将军',
+    '大人', '姑娘', '道友', '前辈', '先生', '老师', '夫人', '老板', '总裁', '队长', '同学', '医生'];
+  const PREFIX_NICK = { 小: 'Tiểu', 老: 'lão', 阿: 'A' };
+  const countOcc = (text, sub) => (sub ? text.split(sub).length - 1 : 0);
+  let wordsSet = null;
+  async function zhWords() {
+    if (!wordsSet) wordsSet = new Set(String((await dataText('zh_words.txt')) || '').split(/\s+/).filter(Boolean));
+    return wordsSet;
+  }
 
   async function detectNames(text, userKeys) {
     const sn = await data('zh_surnames.json');
     const stop = new Set((await data('zh_name_stoplist.json')) || []);
     if (!sn) return {};
+    const words = await zhWords();
     const single = new Set(sn.single || []), dbl = new Set(sn.double || []);
-    const total = {}, ctx = {};
-    const found = new Set();
+    const total = new Map(), strong = new Map(), voc = new Set();
+    const inc = (m, k) => m.set(k, (m.get(k) || 0) + 1);
     const runs = [];
     HAN_RUN.lastIndex = 0;
     let m;
-    while ((m = HAN_RUN.exec(text))) runs.push([m[0], m.index + m[0].length]);
-    for (const [run, end] of runs) {
+    while ((m = HAN_RUN.exec(text))) runs.push([m[0], m.index, m.index + m[0].length]);
+    for (const [run, start, end] of runs) {
       const n = run.length;
+      const before = start > 0 ? text[start - 1] : '';
       for (let i = 0; i < n; i++) {
         const sl = dbl.has(run.slice(i, i + 2)) ? 2 : (single.has(run[i]) ? 1 : 0);
         if (!sl) continue;
+        if (i > 0 && words.has(run[i - 1] + run[i])) continue;   // họ dính chữ trước thành từ: 非常高 -> 常高
+        const prev2 = run.slice(Math.max(0, i - 2), i);
         for (const g of [1, 2]) {
           const j = i + sl + g;
           if (j > n) break;
-          const cand = run.slice(i, j);
+          const cand = run.slice(i, j), given = cand.slice(sl);
           if (NAME_CTX.has(cand[cand.length - 1]) || stop.has(cand) || (cand.length === 3 && stop.has(cand.slice(0, 2)))) continue;
-          total[cand] = (total[cand] || 0) + 1;
-          const nxt = j < n ? run[j] : (end < text.length ? text[end] : '');
-          if (nxt && NAME_CTX_ALL.has(nxt)) ctx[cand] = (ctx[cand] || 0) + 1;
+          if ([...given].some((c) => WEAK_GIVEN.has(c) || TERM_END.has(c)) || (cand.length === 2 && words.has(cand))) continue;
+          if (TITLES.some((t) => cand.endsWith(t))) continue;
+          const inside = j < n;
+          const nxt = inside ? run[j] : (end < text.length ? text[end] : '');
+          if (inside && words.has(cand[cand.length - 1] + nxt)) continue;   // 陆沉 + 默 -> 沉默
+          inc(total, cand);
+          const nxt2 = run.slice(j, j + 2);
+          if ((nxt && NAME_CTX_ALL.has(nxt)) || i === 0 || TITLES.includes(prev2) || TITLES.includes(nxt2)) inc(strong, cand);
+          if (i === 0 && '“「『"'.includes(before) && !inside && '，：,'.includes(nxt)) voc.add(cand);   // “林动，你终于来了”
         }
       }
     }
-    for (const [cand, t] of Object.entries(total)) if (t >= 3 || (ctx[cand] || 0) >= 2) found.add(cand);
-    for (const cand of [...found].sort((a, b) => b.length - a.length)) {
+    const found = new Set();
+    for (const [cand, t] of total) {
+      if (t >= 2 || voc.has(cand)) {
+        if (cand.length === 3 && words.has(cand.slice(1)) && !voc.has(cand) && (strong.get(cand) || 0) < 2 && t < 3) continue;   // 天明: chỉ nhận khi >= 3 lần
+        found.add(cand);
+      }
+    }
+    for (const cand of [...found].sort((a, b) => b.length - a.length)) {   // 萧炎 vs 萧炎儿
       for (const other of [...found]) {
-        if (other !== cand && other.length < cand.length && cand.startsWith(other) && total[cand] >= 0.8 * total[other]) found.delete(other);
+        if (other !== cand && other.length < cand.length && cand.startsWith(other) && total.get(cand) >= 0.8 * total.get(other)) found.delete(other);
+      }
+    }
+    for (const cand of [...found]) {   // tên không họ: 莫轻舞 -> 轻舞 khi 2 chữ cuối xuất hiện riêng >= 2 lần
+      if (cand.length === 3 && single.has(cand[0]) && !dbl.has(cand.slice(0, 2))) {
+        const g2 = cand.slice(1);
+        if (!stop.has(g2) && !words.has(g2) && !WEAK_GIVEN.has(g2[0]) && countOcc(text, g2) - countOcc(text, cand) >= 2) found.add(g2);
       }
     }
     for (const mm of text.matchAll(new RegExp('《([' + HAN_CLS + ']{2,10})》', 'g'))) if (!stop.has(mm[1])) found.add(mm[1]);
-    const sfx = {};
+    for (const mm of text.matchAll(new RegExp('([小老阿])([' + HAN_CLS + '])([' + HAN_CLS + ']?)', 'g'))) {   // 小 / 老 / 阿 + họ (+ 1 chữ): >= 2 lần
+      const [, pre, sname, gv] = mm;
+      if (!single.has(sname)) continue;
+      for (const nm of [gv ? sname + gv : sname, sname]) {
+        const key = pre + nm;
+        if (countOcc(text, key) >= 2 && !stop.has(key) && !words.has(key) && !WEAK_GIVEN.has(nm[nm.length - 1])) { found.add(key); break; }
+      }
+    }
+    const sfx = new Map();   // địa danh / môn phái: 2–4 chữ + hậu tố, >= 2 lần
     for (const [run] of runs) {
-      for (const s of SUFFIXES) {
-        let st = run.indexOf(s);
+      for (const sf of SUFFIXES) {
+        let st = run.indexOf(sf);
         while (st !== -1) {
           for (const k of [2, 3, 4]) {
             if (st - k < 0) break;
-            const pre = run.slice(st - k, st);
-            const key = pre + s;
-            if (FUNC_FIRST.has(pre[0]) || [...pre].some((c) => NAME_CTX.has(c)) || stop.has(key)) continue;
-            sfx[key] = (sfx[key] || 0) + 1;
+            const pre = run.slice(st - k, st), key = pre + sf;
+            if (FUNC_FIRST.has(pre[0]) || [...pre].some((c) => NAME_CTX.has(c) || PRON.has(c)) || stop.has(key)) continue;
+            if (SFX_LONG.has(sf) && k < 3) continue;
+            inc(sfx, key);
           }
-          st = run.indexOf(s, st + 1);
+          st = run.indexOf(sf, st + 1);
         }
       }
     }
-    const good = {};
-    for (const [k, c] of Object.entries(sfx)) if (c >= 2) good[k] = c;
-    for (const [k, c] of Object.entries(good)) {
-      if (!Object.keys(good).some((o) => o !== k && o.endsWith(k) && good[o] >= 0.8 * c)) found.add(k);
+    const good = new Map([...sfx].filter(([, c]) => c >= 2));
+    for (const [k, c] of good) {   // trong các chuỗi cùng đuôi, giữ bản dài nhất còn đủ số lần
+      if (![...good].some(([o, oc]) => o !== k && o.endsWith(k) && oc >= 0.8 * c)) found.add(k);
+    }
+    for (const k of [...found]) {
+      if ([...found].some((o) => o !== k && o.length > k.length && o.endsWith(k) && SFX_CHARS.includes(o[o.length - 1]))) found.delete(k);
     }
     await loadHanViet();
     const out = {};
     for (const cand of [...found].sort()) {
       if (userKeys && userKeys.has(cand)) continue;
-      const v = toHanViet(cand);
+      let v;
+      if (PREFIX_NICK[cand[0]] && cand.length <= 3) { const h = toHanViet(cand.slice(1)); v = h ? PREFIX_NICK[cand[0]] + ' ' + h : h; } else v = toHanViet(cand);
       if (v && !new RegExp('[' + HAN_CLS + ']').test(v)) out[cand] = v;
     }
     return out;
@@ -965,29 +1039,58 @@ function createTranslator(env) {
 
   // ------------------------------------------------------------ glossary (mã giữ chỗ)
   const KO_SUFFIX = '에게서|에게|에서|한테|으로|부터|까지|처럼|보다|이다|입니다|은|는|이|가|을|를|도|의|아|야|께|와|과|랑|만|로|에|씨|님|군|양';
-  const LATIN_CH = /[A-Za-zÀ-ɏḀ-ỿ0-9]/;
-  const HANGUL_CH = /[가-힣ᄀ-ᇿ]/;
+  const LATIN_C = 'A-Za-z0-9À-ɏḀ-ỿ';
+  const HANGUL_C = '가-힯';
+  const LATIN_START = new RegExp('[' + LATIN_C + ']');
+  const HANGUL_START = new RegExp('[' + HANGUL_C + ']');
   const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const TOKEN_FORMS = [['Z', 'X', 'Z'], ['Q', 'J', 'Q'], ['X', 'Q', 'X'], ['V', 'K', 'V'], ['J', 'Z', 'J'], ['K', 'Q', 'K']];
   const tokenRe = (f) => new RegExp(`(^|[^A-Za-z])${f[0]}\\s?${f[1]}\\s?(\\d+)\\s?${f[2]}(?![A-Za-z])`, 'gi');
+  const KATA = 'ァ-ヺーヽヾ';
+  const KATA_SFX = new RegExp('^[' + KATA + ']{1,4}$');
+  const LEFT_BLOCK = KATA + HAN_CLS;
+  const isLatinKey = (k) => LATIN_START.test(k[0]) || LATIN_START.test(k[k.length - 1]);
 
-  function boundaryOk(key, str, off) {
-    const first = key[0], last = key[key.length - 1];
-    if (/[A-Za-zÀ-ɏḀ-ỿ]/.test(first) && off > 0 && LATIN_CH.test(str[off - 1])) return false;
-    if (HANGUL_CH.test(first) && off > 0 && HANGUL_CH.test(str[off - 1])) return false;
-    const after = str.slice(off + key.length);
-    if (/[A-Za-zÀ-ɏḀ-ỿ]/.test(last) && after && LATIN_CH.test(after[0])) return false;
-    if (HANGUL_CH.test(last)) return new RegExp('^(?:' + KO_SUFFIX + ')?(?![가-힣ᄀ-ᇿ])').test(after);
-    return true;
+  /** Đơn vị lặp nhỏ nhất của khoá katakana: "ゴゴゴ" -> ["ゴ", 3], "ドン" -> ["ドン", 1]. */
+  function kataUnit(key) {
+    const n = key.length;
+    for (let p = 1; p <= n; p++) if (n % p === 0 && key === key.slice(0, p).repeat(n / p)) return [key.slice(0, p), n / p];
+    return [key, 1];
+  }
+  /** Khoá Latin: ranh giới từ ("Lin" không khớp "Linda"); Hán: chuỗi con; Hangul: theo từ (+ trợ từ); katakana <= 4 ký tự (tượng thanh):
+   *  trước không phải katakana / Hán (床ドン), sau không phải katakana, nuốt cả đoạn lặp (ゴゴゴゴ, ドンドン). */
+  function keyRegex(key) {
+    if (KATA_SFX.test(key)) { const [u, k] = kataUnit(key); return `(?<![${LEFT_BLOCK}])(?:${reEsc(u)}){${k},}(?![${KATA}])`; }
+    let rx = reEsc(key);
+    if (LATIN_START.test(key[0])) rx = `(?<![${LATIN_C}])` + rx;
+    else if (HANGUL_START.test(key[0])) rx = `(?<![${HANGUL_C}])` + rx;
+    const last = key[key.length - 1];
+    if (LATIN_START.test(last)) rx += `(?![${LATIN_C}])`;
+    else if (HANGUL_START.test(last)) rx += `(?=(?:${KO_SUFFIX})?(?![${HANGUL_C}]))`;
+    return rx;
+  }
+  /** Tra khoá gốc cho đoạn khớp (đoạn lặp ゴゴゴゴ -> khoá ゴゴゴ). */
+  function gCanon(g, t) {
+    if (Object.prototype.hasOwnProperty.call(g.entries, t)) return t;
+    for (const [unit, k, key] of g.rep) {
+      const n = t.length / unit.length;
+      if (Number.isInteger(n) && n >= k && t === unit.repeat(n)) return key;
+    }
+    return undefined;
   }
 
   function makeGlossary(entries, sourceText) {
     const keys = Object.keys(entries).filter((k) => k.trim() && String(entries[k]).trim()).sort((a, b) => b.length - a.length);
-    const g = { keys, entries };
+    const ent = {};
+    for (const k of keys) ent[k] = String(entries[k]).trim();
+    const g = { keys, entries: ent };
     if (!keys.length) return g;
     g.index = {};
     keys.forEach((k, i) => { g.index[k] = i; });
-    g.rx = new RegExp(keys.map(reEsc).join('|'), 'g');
+    g.rep = keys.filter((k) => KATA_SFX.test(k)).map((k) => [...kataUnit(k), k]);
+    g.rx = new RegExp(keys.map(keyRegex).join('|'), 'g');
+    const k2 = keys.filter((k) => !isLatinKey(k));
+    g.rx2 = k2.length ? new RegExp(k2.map(keyRegex).join('|'), 'g') : null;   // lượt 2 trên bản dịch: không áp khoá Latin lên chữ Việt
     g.form = TOKEN_FORMS[0];
     for (const f of TOKEN_FORMS) { if (!tokenRe(f).test(sourceText || '')) { g.form = f; break; } }
     g.tokRe = tokenRe(g.form);
@@ -996,7 +1099,7 @@ function createTranslator(env) {
   }
   function gProtect(g, text) {
     if (!g.rx) return text;
-    return text.replace(g.rx, (m, off, str) => (boundaryOk(m, str, off) ? g.tok(g.index[m]) : m));
+    return text.replace(g.rx, (m) => { const k = gCanon(g, m); return k === undefined ? m : g.tok(g.index[k]); });
   }
   function gRestore(g, text, mark) {
     if (!g.rx) return text;
@@ -1014,11 +1117,8 @@ function createTranslator(env) {
       .replace(new RegExp(`([A-Za-zÀ-ɏḀ-ỿ])(${tok})`, 'gi'), '$1 $2');
   }
   function gSecondPass(g, text, mark) {   // khoá không phải chữ Latin còn sót trong bản dịch
-    if (!g.rx) return text;
-    const ks = g.keys.filter((k) => !/[A-Za-zÀ-ɏḀ-ỿ]/.test(k[0]) && !/[A-Za-zÀ-ɏḀ-ỿ]/.test(k[k.length - 1]));
-    if (!ks.length) return text;
-    const rx = new RegExp(ks.map(reEsc).join('|'), 'g');
-    return text.replace(rx, (m, off, str) => (boundaryOk(m, str, off) ? (mark ? GLOSS_MARK : '') + g.entries[m] : m));
+    if (!g.rx2) return text;
+    return text.replace(g.rx2, (m) => { const k = gCanon(g, m); return k === undefined ? m : (mark ? GLOSS_MARK : '') + g.entries[k]; });
   }
   function gTokens(g, text) {
     const s = new Set();
@@ -1052,43 +1152,105 @@ function createTranslator(env) {
     }
     return out.join('');
   }
-  function dropDoubledClosers(text) {
-    if (!text.includes('”')) return text;
-    const out = []; let depth = 0;
-    for (const ch of text) {
-      if (ch === '“') depth++;
-      else if (ch === '”') {
-        if (depth === 0 && out.length && '”.!?…,;:'.includes(out[out.length - 1])) continue;
-        depth = Math.max(0, depth - 1);
+  const SENT_END_PUNCT = '.!?…,;:';
+  /** Số cặp ngoặc kép của dòng nguồn (「 『 “ mở + nửa số " thẳng); null khi không biết nguồn. */
+  function countSrcPairs(src) {
+    if (!src) return null;
+    return (src.match(/[「『“]/g) || []).length + Math.floor(((src.split('"').length - 1) + 1) / 2);
+  }
+  const isSp = (c) => c !== undefined && /^\s+$/.test(c);
+  /** Cân bằng “ ” trên một dòng (port app/translator._balance_quotes): bỏ ” thừa, sửa ” đóng sớm theo số cặp của nguồn,
+   *  bỏ “ lồng, thêm ” cuối dòng khi mở mà không đóng. */
+  function balanceQuotes(text, srcPairs) {
+    if (!text.includes('“') && !text.includes('”')) return text;
+    const chars = [...text];
+    const out = chars.slice();
+    let excess = chars.filter((c) => c === '“').length - chars.filter((c) => c === '”').length;
+    let depth = 0, lastClose = -1, lastOpen0 = -1, closedSinceOpen = true;
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (ch === '“') {
+        if (depth >= 1 && !closedSinceOpen && excess > 0) { out[i] = ''; excess--; continue; }
+        if (depth === 0) lastOpen0 = i;
+        depth++; closedSinceOpen = false;
+      } else if (ch === '”') {
+        closedSinceOpen = true;
+        if (depth > 0) { depth--; if (depth === 0) lastClose = i; continue; }
+        let j = i - 1;
+        while (j >= 0 && (out[j] === '' || isSp(out[j]))) j--;
+        const prev = j >= 0 ? out[j] : '';
+        const gap = lastClose >= 0 ? chars.slice(lastClose + 1, i).join('') : '';
+        const hasWords = /[\p{L}\p{N}]/u.test(gap);
+        if (prev === '”' || (lastClose >= 0 && !hasWords) || (lastClose < 0 && i === 0)) { out[i] = ''; continue; }
+        if (lastClose >= 0) {
+          const inner = chars.slice(lastOpen0 + 1, lastClose).join('').trimEnd();
+          const early = srcPairs !== null && srcPairs !== undefined ? srcPairs === 1 : (!!inner && SENT_END_PUNCT.includes(inner[inner.length - 1]));
+          if (early) { out[lastClose] = ''; lastClose = -1; }   // xoá ” đóng sớm, giữ ” hiện tại
+          else if (srcPairs !== null && srcPairs !== undefined && srcPairs >= 2) {
+            // nguồn nhiều cặp: ” này là thật, mất “ mở -> mở lại ở câu cuối của đoạn nằm ngoài ngoặc
+            const ends = [...gap.matchAll(/[.!?…]\s+/g)].map((mm) => mm.index + mm[0].length);
+            let pos = lastClose + 1 + (ends.length ? ends[ends.length - 1] : 0);
+            while (pos < i && (out[pos] === '' || isSp(out[pos]))) pos++;
+            out[pos] = '“' + out[pos];
+          } else out[i] = '';   // “đi” rồi.” -> bỏ ” thừa
+          continue;
+        }
+        let k = 0;   // chưa có cặp nào: thêm “ ở đầu câu
+        while (k < out.length && (out[k] === '' || isSp(out[k]) || '([{'.includes(out[k]))) k++;
+        if (k < i) out[k] = '“' + out[k];
       }
-      out.push(ch);
     }
-    return out.join('');
+    let res = out.join('');
+    if (depth > 0) {
+      const stripped = res.trimEnd();
+      res = /['’]$/.test(stripped) ? stripped.slice(0, -1) + '”' : stripped + '”' + res.slice(stripped.length);
+    }
+    return res;
+  }
+  const SQ_OPEN_CTX = new Set([...' \t\u00a0([{“‘«—–-:/"', GLOSS_MARK]);
+  /** '…' thẳng (Microsoft cho 《》 / 『』 lồng) -> ‘…’; dấu nháy giữa từ (Wan'er) giữ nguyên; ' lẻ giữ nguyên. */
+  function singleQuotes(text) {
+    if (!text.includes("'")) return text;
+    const chars = [...text];
+    const opens = [];
+    const alnum = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
+    for (let i = 0; i < chars.length; i++) {
+      if (chars[i] !== "'") continue;
+      const prev = i > 0 ? chars[i - 1] : '', nxt = i + 1 < chars.length ? chars[i + 1] : '';
+      if ((prev === '' || SQ_OPEN_CTX.has(prev)) && nxt && !/\s/.test(nxt)) opens.push(i);
+      else if (opens.length && !(alnum(prev) && alnum(nxt))) { chars[opens.pop()] = '‘'; chars[i] = '’'; }
+    }
+    return chars.join('');
   }
   const capWord = (w) => (!/\p{Ll}/u.test(w[0]) || /\p{Lu}/u.test(w.slice(1)) ? w : w[0].toUpperCase() + w.slice(1));
 
-  function postprocess(text, target, source) {
+  function postprocess(text, target, source, srcLine) {
     if (target === 'zh' || target === 'zh-CN' || target === 'zh-TW' || target === 'ja' || target === 'ko') return text.split(GLOSS_MARK).join('').trim();
     if (target === 'vi') {
       text = text.replace(/[「『]/g, '“').replace(/[」』]/g, '”').replace(/``|‘‘|„/g, '“').replace(/''|’’/g, '”');
-      text = dropDoubledClosers(straightQuotes(text));
-      text = text.replace(/…{2,}/g, '…').replace(/\.{3,}/g, '…').replace(/[.。]\s*…/g, '…');
+      text = straightQuotes(text);
       text = text.replace(FW_RE, (m) => FW[m]);
-      text = text.replace(/[ \t ]+([,.!?;:…%)\]}”’])/g, '$1').replace(/([(\[{“‘])[ \t ]+/g, '$1');
-      text = dropDoubledClosers(text);   // engine hay tra `."` + khoang trang + `”`: bo khoang trang xong moi thay ” thua
-      text = text.replace(new RegExp(`(${W})([,;!?])(?=${W})`, 'gu'), '$1$2 ');
-      text = text.replace(/([^\s“‘(\[])…(?=[\p{L}])/gu, '$1… ');
-      text = text.replace(/(”)(?=[\p{L}\p{M}])/gu, '$1 ').replace(new RegExp(`(${W})(“)`, 'gu'), '$1 $2').replace(/”“/g, '” “');
+      text = text.replace(/[ \t\u00a0]+([,.!?;:…%)\]}”’])/g, '$1').replace(/([(\[{“‘])[ \t\u00a0]+/g, '$1');
+      text = balanceQuotes(text, countSrcPairs(srcLine));
+      text = singleQuotes(text);
+      text = text.replace(/…{2,}/g, '…').replace(/\.{3,}/g, '…').replace(/[.。]\s*…/g, '…');
+      text = text.replace(new RegExp(`(?<=${W})([,;!?])(?=${W})`, 'gu'), '$1 ');
+      text = text.replace(/(?<=[^\s“‘(\[])…(?=[\p{L}\p{M}])/gu, '… ');
+      text = text.replace(/(”)(?=[\p{L}\p{M}])/gu, '$1 ').replace(new RegExp(`(?<=${W})(“)`, 'gu'), ' $1').replace(/”“/g, '” “');
       if (text.includes(GLOSS_MARK)) {
         text = text.replace(new RegExp('(^\\s*|[.!?…]["”’)]?\\s+|[“‘(]\\s*)' + GLOSS_MARK + '([\\p{L}\\p{M}\\p{N}_]+)', 'gu'), (m, a, w) => a + capWord(w));
       }
-      if (source === 'ja') text = text.replace(/\b([A-ZÀ-Ỹ][\p{L}]*) (san|kun|chan|sama|senpai|sensei|dono)\b/gu, '$1-$2');
-      else if (source === 'ko') {
+    }
+    text = text.split(GLOSS_MARK).join('');
+    if (target === 'vi') {   // kính ngữ SAU khi bỏ dấu glossary ("Hayato <mark>senpai" -> "Hayato-senpai", như app/translator.py)
+      const bs = String(source || '').slice(0, 2).toLowerCase();
+      if (bs === 'ja') text = text.replace(/\b([A-ZÀ-Ỹ][\p{L}]*) (san|kun|chan|sama|senpai|sensei|dono)\b/gu, '$1-$2');
+      else if (bs === 'ko') {
         text = text.replace(/\b([A-ZÀ-Ỹ][\p{L}]*(?:-[\p{L}]+)*) (ssi|nim)\b/gu, (m, a, b) => a + '-' + b.toLowerCase());
         text = text.replace(/\b(hyung|noona|unnie|oppa|sunbae|hoobae) nim\b/g, '$1-nim');
       }
     }
-    text = text.split(GLOSS_MARK).join('').replace(/[ \t ]{2,}/g, ' ').trim();
+    text = text.replace(/[ \t\u00a0]{2,}/g, ' ').trim();
     if (target === 'vi') {
       const m = text.match(/^(["“‘'«-]*\s*)([\p{L}\p{N}_]+)/u);
       if (m) { const w = m[2]; if (/\p{Ll}/u.test(w[0]) && !/\p{Lu}/u.test(w.slice(1))) text = text.slice(0, m[1].length) + w[0].toUpperCase() + text.slice(m[1].length + 1); }
@@ -1102,6 +1264,25 @@ function createTranslator(env) {
     const m = text.match(/^(["“‘(«\s]*)([\p{L}\p{M}]+)/u);
     if (m && /\p{Lu}/u.test(m[2][0]) && LEAD_LOWER.has(m[2].toLowerCase())) return m[1] + m[2][0].toLowerCase() + m[2].slice(1) + text.slice(m[0].length);
     return text;
+  }
+
+  const VOC_CLOSE = '"”’」』)）]】》';
+  const VOCATIVE_RE = new RegExp('^([\\"“‘「『(（\\[【《]*)([^\\s,、，]{1,12}(?:\\s[^\\s,、，]{1,6})?)\\s*[,、，]\\s*(\\S.*)$');
+  /** Dòng ko / ja "선배, 레벨이 올랐어요!" -> {rest, voc, close} khi mở đầu là mục glossary đứng riêng (kể cả 2 mục "진우 씨,") + dấu phẩy;
+   *  chấp nhận ngoặc mở đứng trước; ghép lại bằng voc + ', ' + rest + close. Không áp dụng -> {rest: line, voc: '', close: ''}. */
+  function splitVocative(line, g) {
+    const none = { rest: line, voc: '', close: '' };
+    const m = VOCATIVE_RE.exec(line);
+    if (!m) return none;
+    const [, opener, head] = m;
+    let rest = m[3];
+    const toks = head.split(/\s+/).filter(Boolean);
+    if (!toks.length || !toks.every((t) => Object.prototype.hasOwnProperty.call(g.entries, t))) return none;
+    let close = '';
+    while (rest && VOC_CLOSE.includes(rest[rest.length - 1])) { close = rest[rest.length - 1] + close; rest = rest.slice(0, -1); }
+    rest = rest.trimEnd();
+    if (!rest) return none;
+    return { rest, voc: opener + GLOSS_MARK + toks.map((t) => g.entries[t]).join(' '), close };
   }
 
   // ------------------------------------------------------------ điểm vào
@@ -1127,19 +1308,20 @@ function createTranslator(env) {
       const joined = ids.map((i) => lines[i]).join('\n');
       let eff = {};
       if (tl === 'vi') {
-        if (sl === 'ja' || sl === 'ko') { const b = await data(`glossary/_base-${sl}.json`); if (b) Object.assign(eff, b); }
-        if (opts.glossary) { const u = await data(`glossary/${opts.glossary}.json`); if (u) Object.assign(eff, u); }
+        if (sl === 'zh' || sl === 'ja' || sl === 'ko') { const b = await data(`glossary/_base-${sl}.json`); if (b) Object.assign(eff, b); }   // preset nền < tên tự nhận < glossary người dùng
+        const user = opts.glossary ? ((await data(`glossary/${opts.glossary}.json`)) || {}) : {};
         if (sl === 'zh' && opts.autoNames !== false) {
-          try { Object.assign(eff, await detectNames(joined, new Set(Object.keys(eff)))); } catch (e) { /* bỏ qua */ }
+          try { Object.assign(eff, await detectNames(joined, new Set([...Object.keys(eff), ...Object.keys(user)]))); } catch (e) { /* bỏ qua */ }
         }
+        Object.assign(eff, user);
       }
       const g = makeGlossary(eff, joined);
-      const vocs = {};
+      const vocs = {}, vcloses = {};
       const units = ids.map((i) => {
         let text = lines[i].trim();
         if (g.rx && tl === 'vi' && (sl === 'ko' || sl === 'ja')) {   // "선배, 레벨이…" -> lời gọi dịch riêng, ghép lại sau
-          const m = text.match(/^([^\s,、，]{1,12})\s*[,、，]\s*(\S[\s\S]*)$/);
-          if (m && g.entries[m[1]] !== undefined && gProtect(g, m[2]) !== m[2]) { vocs[i] = g.entries[m[1]]; text = m[2]; }
+          const v = splitVocative(text, g);
+          if (v.voc) { vocs[i] = v.voc; vcloses[i] = v.close; text = v.rest; }
         }
         return gProtect(g, text).split('\n').map((x) => x.trim()).join(' ');
       });
@@ -1165,8 +1347,8 @@ function createTranslator(env) {
           t = gSpace(g, t);
           t = gSecondPass(g, gRestore(g, t, true), true);
         }
-        if (vocs[i] !== undefined && t) t = GLOSS_MARK + vocs[i] + ', ' + lowerLead(t);
-        t = postprocess(t, tl, sl);
+        if (vocs[i] !== undefined && t) t = vocs[i] + ', ' + lowerLead(t) + vcloses[i];
+        t = postprocess(t, tl, sl, lines[i]);
         const lead = tl === 'vi' ? (lines[i].match(LEAD_RE)[1] || '').replace(/　/g, '') : '';
         out[i] = t ? lead + t : '';
       });
@@ -1174,12 +1356,12 @@ function createTranslator(env) {
     return out;
   }
 
-  return { translateLines, detectLang, postprocess, toHanViet, loadHanViet, detectNames, cool };
+  return { translateLines, detectLang, postprocess, toHanViet, loadHanViet, detectNames, cool, internals: { makeGlossary, gProtect, gRestore, splitVocative } };
 }
 
 // ---- core.js ----
 /* TranslaterArtSup mobile — hạ tầng: GM wrapper, cài đặt, IndexedDB, tải model / dữ liệu từ CDN, OCR host (Web Worker -> luồng chính). */
-const TAS_VERSION = '0.1.4';
+const TAS_VERSION = '0.1.5';
 const TAS_TEST = false;       // build.mjs --test đổi thành true (cho phép nguồn http://127.0.0.1 + móc kiểm thử)
 const UPDATE_URL = 'https://raw.githubusercontent.com/DanhBoo/translaterartsup-public/main/userscript/translaterartsup.user.js';
 // Repo công khai. Giữ @main (SHA commit của kho công khai khác kho riêng); file model/dữ liệu gắn thêm ?v=<phiên bản> để bust cache. Đổi tay: Cài đặt > Nâng cao > Nguồn (chỉ https://).
@@ -1187,6 +1369,8 @@ const CDN_BASE_DEFAULT = 'https://cdn.jsdelivr.net/gh/DanhBoo/translaterartsup-p
 const ORT_BASE_DEFAULT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
 const DATA_VERSION = 'd1';
 const MODEL_VERSION = 'm1';
+// SHA-256 của onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.wasm: kiểm trước khi dùng (nguồn ortBase bị thay / mirror hỏng thì từ chối).
+const ORT_WASM_SHA256 = '71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4';
 
 // Không tự dịch các trang này (luôn áp dụng cho chế độ tự động; bấm nút tay vẫn dùng được). Danh sách riêng của người dùng nằm ở Settings.v.excludeSites.
 const BUILTIN_EXCLUDE = ['mail.google.com', 'accounts.google.com', 'docs.google.com', 'drive.google.com', 'myaccount.google.com', '*.bank',
@@ -1281,18 +1465,25 @@ function gmHttp(o) {
     let settled = false, req = null, wd = 0;
     const timeout = o.timeout || 30000;
     const fin = (fn, v) => { if (settled) return; settled = true; clearTimeout(wd); fn(v); };
-    wd = setTimeout(() => { try { if (req && typeof req.abort === 'function') req.abort(); } catch (e) { /* bỏ qua */ } fin(reject, new Error('quá thời gian')); }, timeout + 5000);
+    const abort = () => { try { if (req && typeof req.abort === 'function') req.abort(); } catch (e) { /* bỏ qua */ } };
+    // Có onprogress (tải file lớn): đồng hồ canh theo TIẾN ĐỘ (đứng hình `timeout` ms mới huỷ), không phải tổng thời gian.
+    const arm = () => { clearTimeout(wd); wd = setTimeout(() => { abort(); fin(reject, new Error('quá thời gian')); }, timeout + 5000); };
+    arm();
+    if (o.signal) {
+      if (o.signal.aborted) { fin(reject, new Error('đã huỷ')); return; }
+      o.signal.addEventListener('abort', () => { abort(); fin(reject, new Error('đã huỷ')); }, { once: true });
+    }
     const done = (r) => {
       const headers = parseHeaders(r.responseHeaders);
       fin(resolve, { status: r.status, text: r.responseText, response: r.response, type: headers['content-type'] || '', headers, url: r.finalUrl || o.url });
     };
     const d = {
-      method: o.method || 'GET', url: o.url, headers: o.headers || {}, data: o.data, timeout,
+      method: o.method || 'GET', url: o.url, headers: o.headers || {}, data: o.data, timeout: o.onprogress ? 0 : timeout,
       responseType: o.rt || undefined, anonymous: !!o.anonymous,
       onload: done, onerror: () => fin(reject, new Error('lỗi mạng')), ontimeout: () => fin(reject, new Error('quá thời gian')),
       onabort: () => fin(reject, new Error('đã huỷ')),
     };
-    if (o.onprogress) d.onprogress = (p) => { if (!settled) o.onprogress(p.loaded, p.total || p.totalSize || 0); };
+    if (o.onprogress) d.onprogress = (p) => { if (!settled) { arm(); o.onprogress(p.loaded, p.total || p.totalSize || 0); } };
     if (!GMX.xhr) {   // chạy ngoài trình quản lý userscript (test): fetch thẳng
       fetch(o.url, { method: d.method, headers: d.headers, body: d.data }).then(async (r) => {
         const rt = o.rt === 'arraybuffer' ? await r.arrayBuffer() : o.rt === 'blob' ? await r.blob() : null;
@@ -1359,13 +1550,18 @@ const IDB = (() => {
     if (!p) {
       p = new Promise((res, rej) => {
         try {
-          const r = indexedDB.open('tas-mobile', 1);
-          r.onupgradeneeded = () => { for (const s of STORES) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s); };
-          r.onsuccess = () => res(r.result);
-          r.onerror = () => rej(r.error);
-          r.onblocked = () => rej(new Error('IDB blocked'));
+          const r = indexedDB.open('tas-mobile', 2);
+          let bt = 0;
+          r.onupgradeneeded = () => {
+            for (const s of STORES) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s);
+            for (const s of ['img', 'txt']) { const os = r.transaction.objectStore(s); if (!os.indexNames.contains('ts')) os.createIndex('ts', 'ts'); }   // LRU: quét theo lần dùng cuối
+          };
+          r.onsuccess = () => { clearTimeout(bt); const db = r.result; db.onversionchange = () => { db.close(); p = null; }; res(db); };
+          r.onerror = () => { clearTimeout(bt); rej(r.error); };
+          r.onblocked = () => { bt = setTimeout(() => rej(new Error('IDB blocked')), 4000); };   // tab bản cũ còn giữ kết nối v1: chờ chút rồi bỏ
         } catch (e) { rej(e); }
       });
+      p.catch(() => { p = null; });
     }
     return p;
   }
@@ -1383,30 +1579,60 @@ const IDB = (() => {
     async del(s, k) { try { await tx(s, 'readwrite', (o) => o.delete(k)); } catch (e) { /* bỏ qua */ } },
     async clear(s) { try { await tx(s, 'readwrite', (o) => o.clear()); } catch (e) { /* bỏ qua */ } },
     async count(s) { try { return await tx(s, 'readonly', (o) => o.count()); } catch (e) { return 0; } },
-    /** Giữ kho `s` dưới maxN mục và maxBytes (ước lượng): xoá mục cũ nhất (theo .ts; mục không có ts bị xoá trước) tới 80% hạn mức. */
+    /** Làm mới `ts` của mục vừa đọc (tối đa 1 lần / 6 giờ) để quét theo LRU thật; mục bản cũ (chuỗi trần) được nâng thành {t, ts}. */
+    touch(s, k, v) {
+      const now = Date.now(), ts = v && typeof v === 'object' && v.ts ? v.ts : 0;
+      if (ts && now - ts < 6 * 3600e3) return;
+      this.set(s, k, typeof v === 'string' ? { t: v, ts: now } : Object.assign({}, v, { ts: now }));
+    },
+    /** Giữ kho `s` dưới maxN mục và maxBytes (ước lượng từ mẫu 40 mục mới nhất): xoá mục lâu không dùng nhất (theo .ts) tới 80% hạn mức.
+     *  Không giải mã cả kho: đếm + duyệt khoá của chỉ mục ts. Mục không có ts (bản cũ) bị xoá trước. */
     async sweep(s, maxN, maxBytes) {
       try {
-        const rows = await tx(s, 'readonly', (o) => {
-          const out = []; const req = o.openCursor();
-          req.onsuccess = () => {
-            const c = req.result;
-            if (!c) return;
-            const v = c.value;
-            const ts = v && typeof v === 'object' && v.ts ? v.ts : 0;
-            const size = typeof v === 'string' ? v.length * 2 : (v && v.t ? v.t.length * 2 + 40 : JSON.stringify(v || '').length * 2);
-            out.push([c.key, ts, size]);
-            c.continue();
-          };
-          return { result: out };
+        let removed = 0;
+        const total = await tx(s, 'readonly', (o) => o.count());
+        let n = await tx(s, 'readonly', (o) => o.index('ts').count());
+        if (total > n) {
+          await tx(s, 'readwrite', (o) => {
+            const req = o.openCursor();
+            req.onsuccess = () => { const c = req.result; if (!c) return; const v = c.value; if (!(v && typeof v === 'object' && v.ts)) { c.delete(); removed++; } c.continue(); };
+          });
+          n = await tx(s, 'readonly', (o) => o.index('ts').count());
+        }
+        const sizeOf = (v) => (v && v.t ? v.t.length * 2 + 40 : JSON.stringify(v || '').length * 2);
+        let sum = 0, cnt = 0;
+        await tx(s, 'readonly', (o) => {
+          const req = o.index('ts').openCursor(null, 'prev');
+          req.onsuccess = () => { const c = req.result; if (!c || cnt >= 40) return; sum += sizeOf(c.value); cnt++; c.continue(); };
         });
-        let n = rows.length, bytes = rows.reduce((a, r) => a + r[2], 0);
-        if (n <= maxN && bytes <= maxBytes) return 0;
-        rows.sort((a, b) => a[1] - b[1]);
+        const avg = cnt ? sum / cnt : 0;
+        let keep = n;
+        if (n > maxN) keep = Math.floor(maxN * 0.8);
+        if (avg && n * avg > maxBytes) keep = Math.min(keep, Math.floor((maxBytes * 0.8) / avg));
+        if (keep >= n) return removed;
         const kill = [];
-        for (const r of rows) { if (n <= maxN * 0.8 && bytes <= maxBytes * 0.8) break; kill.push(r[0]); n--; bytes -= r[2]; }
+        await tx(s, 'readonly', (o) => {
+          const req = o.index('ts').openKeyCursor();
+          req.onsuccess = () => { const c = req.result; if (!c || kill.length >= n - keep) return; kill.push(c.primaryKey); c.continue(); };
+        });
         await tx(s, 'readwrite', (o) => { for (const k of kill) o.delete(k); });
-        return kill.length;
+        return removed + kill.length;
       } catch (e) { return 0; }
+    },
+    /** Kho models / data: xoá mục của phiên bản cũ (khoá bắt đầu bằng "<phiên bản>:"). */
+    async sweepVersions() {
+      let n = 0;
+      for (const [s, ver] of [['data', DATA_VERSION], ['models', MODEL_VERSION]]) {
+        try {
+          const stale = [];
+          await tx(s, 'readonly', (o) => {
+            const req = o.openKeyCursor();
+            req.onsuccess = () => { const c = req.result; if (!c) return; if (!String(c.key).startsWith(ver + ':')) stale.push(c.key); c.continue(); };
+          });
+          if (stale.length) { await tx(s, 'readwrite', (o) => { for (const k of stale) o.delete(k); }); n += stale.length; }
+        } catch (e) { /* bỏ qua */ }
+      }
+      return n;
     },
   };
 })();
@@ -1426,9 +1652,46 @@ function hash53(str) {   // cyrb53 — khoá ngắn cho bộ nhớ chữ
 const inflight = {};
 const withV = (url, v) => url + (url.includes('?') ? '&' : '?') + 'v=' + v;
 
-/** fetch thường (jsDelivr trả ACAO *): không cookie, không Referer, đọc dần để báo tiến độ, tự huỷ nếu đứng hình 30 s. */
-async function fetchBuf(url, as, onprogress) {
+const hexOf = (words) => Array.from(words, (x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+/** SHA-256 của ArrayBuffer. crypto.subtle chỉ có ở trang https (secure context); trang http dùng bản JS, nhường luồng mỗi 1 MB. */
+async function sha256Hex(buf) {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle && crypto.subtle.digest) return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buf)), (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch (e) { /* rơi xuống bản JS */ }
+  const P = []; for (let c = 2; P.length < 64; c++) { let ok = true; for (const q of P) { if (q * q > c) break; if (c % q === 0) { ok = false; break; } } if (ok) P.push(c); }
+  const fr = (x) => Math.floor((x - Math.floor(x)) * 4294967296) >>> 0;
+  const K = Uint32Array.from(P, (p) => fr(Math.cbrt(p)));
+  const Hh = Uint32Array.from(P.slice(0, 8), (p) => fr(Math.sqrt(p)));
+  const W = new Uint32Array(64);
+  const rr = (x, n) => (x >>> n) | (x << (32 - n));
+  const block = (u, o) => {
+    for (let i = 0; i < 16; i++) W[i] = (u[o + 4 * i] << 24) | (u[o + 4 * i + 1] << 16) | (u[o + 4 * i + 2] << 8) | u[o + 4 * i + 3];
+    for (let i = 16; i < 64; i++) {
+      const a = W[i - 15], b = W[i - 2];
+      W[i] = (W[i - 16] + (rr(a, 7) ^ rr(a, 18) ^ (a >>> 3)) + W[i - 7] + (rr(b, 17) ^ rr(b, 19) ^ (b >>> 10))) >>> 0;
+    }
+    let a = Hh[0], b = Hh[1], c = Hh[2], d = Hh[3], e = Hh[4], f = Hh[5], g = Hh[6], hh = Hh[7];
+    for (let i = 0; i < 64; i++) {
+      const t1 = (hh + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) >>> 0;
+      const t2 = ((rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    Hh[0] += a; Hh[1] += b; Hh[2] += c; Hh[3] += d; Hh[4] += e; Hh[5] += f; Hh[6] += g; Hh[7] += hh;
+  };
+  const u8 = new Uint8Array(buf), n = u8.length, full = n - (n % 64), r = n - full;
+  for (let o = 0; o < full; o += 64) { block(u8, o); if (o && (o & 0xfffff) === 0) await new Promise((res) => setTimeout(res, 0)); }
+  const tail = new Uint8Array(r + 9 <= 64 ? 64 : 128);
+  tail.set(u8.subarray(full)); tail[r] = 0x80;
+  const dv = new DataView(tail.buffer);
+  dv.setUint32(tail.length - 8, Math.floor((n * 8) / 4294967296)); dv.setUint32(tail.length - 4, (n * 8) >>> 0);
+  for (let o = 0; o < tail.length; o += 64) block(tail, o);
+  return hexOf(Hh);
+}
+
+/** fetch thường (jsDelivr trả ACAO *): không cookie, không Referer, đọc dần để báo tiến độ, tự huỷ nếu đứng hình 30 s hoặc khi `signal` huỷ. */
+async function fetchBuf(url, as, onprogress, signal) {
   const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  if (signal) { if (signal.aborted) throw new Error('đã huỷ'); signal.addEventListener('abort', () => { if (ac) ac.abort(); }, { once: true }); }
   let stall = 0;
   const arm = () => { clearTimeout(stall); stall = setTimeout(() => { if (ac) ac.abort(); }, 30000); };
   arm();
@@ -1452,9 +1715,12 @@ async function fetchBuf(url, as, onprogress) {
   } finally { clearTimeout(stall); }
 }
 
-/** kind: 'models' | 'data'. as: 'buf' | 'text'. Trả ArrayBuffer / string.
- *  Thứ tự: IndexedDB của trang (data luôn; models chỉ khi bật "storeModels") -> fetch thường -> GM.xmlHttpRequest. */
-async function cachedGet(kind, name, url, as, onprogress) {
+/** kind: 'models' | 'data'. as: 'buf' | 'text'. Trả ArrayBuffer / string. opt: {signal, sha256}.
+ *  Thứ tự: IndexedDB của trang (data luôn; models chỉ khi bật "storeModels") -> fetch thường -> GM.xmlHttpRequest
+ *  (fetch bị CSP connect-src của trang chặn / lỗi mạng -> tự sang GM, cho cả data/*.json). sha256: kiểm trước khi lưu / dùng. */
+async function cachedGet(kind, name, url, as, onprogress, opt) {
+  opt = opt || {};
+  const signal = opt.signal;
   const key = (kind === 'models' ? MODEL_VERSION : DATA_VERSION) + ':' + name;
   const persist = kind !== 'models' || !!Settings.v.storeModels;
   if (persist) {
@@ -1463,11 +1729,12 @@ async function cachedGet(kind, name, url, as, onprogress) {
   }
   const fk = kind + key;
   if (inflight[fk]) return inflight[fk];
-  inflight[fk] = (async () => {
+  const pr = (async () => {
     let v = null, lastErr = null;
-    try { v = await fetchBuf(url, as, onprogress); } catch (e) { lastErr = e; v = null; }
+    try { v = await fetchBuf(url, as, onprogress, signal); } catch (e) { lastErr = e; v = null; }
+    if (signal && signal.aborted) throw new Error('đã huỷ');
     if (v === null || v === undefined) {
-      const r = await gmHttp({ url, rt: as === 'buf' ? 'arraybuffer' : undefined, timeout: 180000, onprogress, anonymous: true });
+      const r = await gmHttp({ url, rt: as === 'buf' ? 'arraybuffer' : undefined, timeout: 60000, onprogress, anonymous: true, signal });
       if (r.status !== 200) throw new Error(`tải ${name}: HTTP ${r.status}${lastErr ? ' (fetch: ' + lastErr.message + ')' : ''}`);
       v = as === 'buf' ? r.response : r.text;
       if (as === 'buf') {
@@ -1477,13 +1744,23 @@ async function cachedGet(kind, name, url, as, onprogress) {
       }
     }
     if (as === 'buf' && v.byteLength < 1000) throw new Error(`tải ${name}: file quá nhỏ (${v.byteLength} B)`);
+    if (opt.sha256 && as === 'buf') {
+      const got = await sha256Hex(v);
+      if (got !== opt.sha256) throw new Error(`tải ${name}: mã SHA-256 không khớp (${got.slice(0, 12)}…) — nguồn bị thay đổi, từ chối dùng`);
+    }
+    if (signal && signal.aborted) throw new Error('đã huỷ');
     if (persist) await IDB.set(kind, key, v);
     return v;
-  })().finally(() => { delete inflight[fk]; });
-  return inflight[fk];
+  })();
+  inflight[fk] = pr;
+  const clear = () => { if (inflight[fk] === pr) delete inflight[fk]; };
+  pr.then(clear, clear);
+  if (signal) signal.addEventListener('abort', clear, { once: true });   // huỷ rồi nạp lại ngay: không dính lời hứa cũ
+  return pr;
 }
 
 const loadData = (name) => cachedGet('data', name, withV(Settings.cdn() + 'data/' + name, DATA_VERSION), 'text').then((t) => JSON.parse(t));
+const loadText = (name) => cachedGet('data', name, withV(Settings.cdn() + 'data/' + name, DATA_VERSION), 'text');
 
 // ------------------------------------------------------------------ OCR host
 // Web Worker chỉ là tối ưu (cuộn mượt hơn): dựng từ blob nên có thể bị CSP / trình quản lý chặn -> phải báo "hello" trong 4 s, không thì
@@ -1515,7 +1792,7 @@ onmessage = async (e) => {
 
 const Ocr = (() => {
   let backend = null;        // {mode, call(t, payload, transfer)}
-  let booting = null;
+  let booting = null, gen = 0, ac = null, idleTimer = 0;
   const loaded = { ch: false, ko: false };
   let status = () => {};
 
@@ -1535,13 +1812,14 @@ const Ocr = (() => {
       if (e.data.ok) p.res(e.data); else p.rej(new Error(e.data.err));
     };
     w.onerror = (e) => { const err = new Error('worker: ' + (e.message || 'lỗi')); for (const p of pending.values()) p.rej(err); pending.clear(); helloRes(false); };
+    const failAll = (msg) => { for (const p of pending.values()) p.rej(new Error(msg)); pending.clear(); helloRes(false); };
     return {
       mode: 'worker',
       alive: (ms) => Promise.race([hello, new Promise((r) => setTimeout(() => r(false), ms))]),
       call(t, payload, transfer) {
         return new Promise((res, rej) => { const id = ++seq; pending.set(id, { res, rej }); w.postMessage(Object.assign({ t, id }, payload), transfer || []); });
       },
-      kill() { try { w.terminate(); URL.revokeObjectURL(url); } catch (e) { /* bỏ qua */ } },
+      kill() { try { w.terminate(); URL.revokeObjectURL(url); } catch (e) { /* bỏ qua */ } failAll('đã huỷ'); },
     };
   }
 
@@ -1555,7 +1833,7 @@ const Ocr = (() => {
           ort.env.wasm.proxy = false;
           ort.env.wasm.wasmBinary = new Uint8Array(p.wasm);
           eng = createOcrEngine(ort);
-          await eng.init({ det: p.det, yieldMain: true });
+          await eng.init({ det: p.det, yieldMain: true, mainMaxSide: p.mainMaxSide, tile: p.tile });
           return {};
         }
         if (t === 'rec') { await eng.addRec(p.name, p.buf, p.dict); return {}; }
@@ -1569,65 +1847,104 @@ const Ocr = (() => {
   }
 
   const pct = (label) => (l, t) => status(`${label}${t ? ' ' + Math.round((100 * l) / t) + '%' : ''}`);
+  const abortErr = () => new Error('đã huỷ');
+  const chk = (g) => { if (g !== gen) throw abortErr(); };
 
-  async function boot() {
+  async function boot(g, signal) {
     const base = Settings.cdn(), ob = Settings.ort();
     status('Tải bộ chạy OCR…');
-    const wasmBuf = await cachedGet('models', 'ort-wasm-simd-threaded.wasm', ob + 'ort-wasm-simd-threaded.wasm', 'buf', pct('Tải bộ chạy OCR'));
+    const wasmBuf = await cachedGet('models', 'ort-wasm-simd-threaded.wasm', ob + 'ort-wasm-simd-threaded.wasm', 'buf', pct('Tải bộ chạy OCR'), { signal, sha256: ORT_WASM_SHA256 });
+    chk(g);
     status('Tải model phát hiện chữ…');
-    const det = await cachedGet('models', 'det_ppocrv5_mobile.onnx', withV(base + 'models/det_ppocrv5_mobile.onnx', MODEL_VERSION), 'buf', pct('Tải model phát hiện chữ'));
+    const det = await cachedGet('models', 'det_ppocrv5_mobile.onnx', withV(base + 'models/det_ppocrv5_mobile.onnx', MODEL_VERSION), 'buf', pct('Tải model phát hiện chữ'), { signal });
+    chk(g);
     let be = null;
     if (typeof Worker === 'function' && !Settings.v.noWorker) {
       try {
         be = mkWorker();
         if (!(await be.alive(4000))) throw new Error('worker không khởi động');
+        chk(g);
         const w2 = wasmBuf.slice(0), d2 = det.slice(0);
         await Promise.race([be.call('init', { wasm: w2, det: d2 }, [w2, d2]), new Promise((_, rej) => setTimeout(() => rej(new Error('worker quá chậm')), 60000))]);
       } catch (e) {
+        if (g !== gen) { if (be && be.kill) be.kill(); throw abortErr(); }
         console.warn('[TAS] OCR worker lỗi, chuyển sang luồng chính:', e && e.message);
         if (be && be.kill) be.kill();
         be = null;
       }
     }
-    if (!be) { be = mkInline(); await be.call('init', { wasm: wasmBuf, det }); }
+    chk(g);
+    if (!be) { be = mkInline(); await be.call('init', { wasm: wasmBuf, det, mainMaxSide: Settings.v.mainMaxSide, tile: Settings.v.mainTile }); }
+    if (g !== gen) { if (be.kill) be.kill(); throw abortErr(); }
     backend = be;
     return be;
   }
 
-  async function ensureRec(name) {
+  async function ensureRec(name, g, signal) {
     if (loaded[name]) return;
     const base = Settings.cdn();
     const lab = name === 'ko' ? 'Tải model đọc chữ Hàn' : 'Tải model đọc chữ Trung/Nhật/Anh';
     status(lab + '…');
     const [buf, dict] = await Promise.all([
-      cachedGet('models', `rec_${name}_ppocrv5_mobile.onnx`, withV(`${base}models/rec_${name}_ppocrv5_mobile.onnx`, MODEL_VERSION), 'buf', pct(lab)),
-      cachedGet('models', `dict_${name}_ppocrv5.txt`, withV(`${base}models/dict_${name}_ppocrv5.txt`, MODEL_VERSION), 'text'),
+      cachedGet('models', `rec_${name}_ppocrv5_mobile.onnx`, withV(`${base}models/rec_${name}_ppocrv5_mobile.onnx`, MODEL_VERSION), 'buf', pct(lab), { signal }),
+      cachedGet('models', `dict_${name}_ppocrv5.txt`, withV(`${base}models/dict_${name}_ppocrv5.txt`, MODEL_VERSION), 'text', null, { signal }),
     ]);
-    await backend.call('rec', { name, buf, dict }, backend.mode === 'worker' ? [buf] : []);
-    loaded[name] = true;
+    chk(g);
+    const be = backend;
+    await be.call('rec', { name, buf, dict }, be.mode === 'worker' ? [buf] : []);
+    if (g === gen && be === backend) loaded[name] = true;
   }
+
+  /** Bỏ bộ chạy OCR (kill worker / thả phiên ORT) -> lần dùng sau dựng lại. */
+  function shutdown() {
+    clearTimeout(idleTimer); idleTimer = 0;
+    const be = backend;
+    backend = null; booting = null; loaded.ch = loaded.ko = false;
+    if (be && be.kill) be.kill();
+  }
+  const armIdle = () => { clearTimeout(idleTimer); idleTimer = setTimeout(shutdown, 90000); };   // 90 s không dùng: nhả bộ nhớ wasm
 
   return {
     setStatus(f) { status = f || (() => {}); },
     get mode() { return backend ? backend.mode : ''; },
+    /** Huỷ việc đang tải model / khởi động / chờ kết quả (đã dừng dịch). kill: dừng luôn worker (dismiss) -> dựng lại khi cần. */
+    abort(kill) {
+      gen++;
+      if (ac) { try { ac.abort(); } catch (e) { /* bỏ qua */ } ac = null; }
+      booting = null; status = () => {};
+      if (kill) shutdown();
+    },
+    shutdown,
     async ready(lang) {
-      if (!backend) { if (!booting) booting = boot().catch((e) => { booting = null; throw e; }); await booting; }
-      await ensureRec(lang === 'ko' ? 'ko' : 'ch');
+      const g = gen;
+      if (!ac && typeof AbortController === 'function') ac = new AbortController();
+      const signal = ac ? ac.signal : undefined;
+      if (!backend) { if (!booting) booting = boot(g, signal).catch((e) => { if (g === gen) booting = null; throw e; }); await booting; }
+      chk(g);
+      await ensureRec(lang === 'ko' ? 'ko' : 'ch', g, signal);
       status('');
     },
     /** rgba: Uint8ClampedArray (chuyển sang worker). lang: 'auto' | 'ko' | 'zh' | 'ja' | 'en';
      *  hint: 'ko' | 'ch' | '' — chỉ là gợi ý model thử trước, mỗi lát vẫn tự kiểm lại. Trả {blocks, used, avg, ms}. */
     async run(rgba, w, h, lang, maxSide, hint) {
-      await this.ready(lang === 'auto' ? (hint === 'ko' ? 'ko' : 'ch') : lang);
-      const l2 = (lang === 'ko' || lang === 'auto' || lang === 'en') ? lang : 'zh';
-      const buf = rgba.buffer;
-      let again = false;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const res = await backend.call('run', again ? { again: true } : { rgba: buf, w, h, lang: l2, hint: hint || '', maxSide }, !again && backend.mode === 'worker' ? [buf] : []);
-        if (res.r && res.r.need) { await ensureRec(res.r.need); status(''); again = true; continue; }
-        return res.r;
-      }
-      throw new Error('OCR không ra kết quả');
+      const g = gen;
+      clearTimeout(idleTimer);
+      try {
+        await this.ready(lang === 'auto' ? (hint === 'ko' ? 'ko' : 'ch') : lang);
+        const l2 = (lang === 'ko' || lang === 'auto' || lang === 'en') ? lang : 'zh';
+        const buf = rgba.buffer;
+        let again = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          chk(g);
+          const be = backend;
+          if (!be) throw abortErr();
+          const res = await be.call('run', again ? { again: true } : { rgba: buf, w, h, lang: l2, hint: hint || '', maxSide }, !again && be.mode === 'worker' ? [buf] : []);
+          chk(g);
+          if (res.r && res.r.need) { await ensureRec(res.r.need, g, ac ? ac.signal : undefined); status(''); again = true; continue; }
+          return res.r;
+        }
+        throw new Error('OCR không ra kết quả');
+      } finally { if (g === gen) armIdle(); }
     },
   };
 })();
@@ -1662,7 +1979,7 @@ const UI_CSS = `
   --acc: #60a5fa; --card: #2c2c2e; --btn: rgba(44,44,46,.94); --btnfg: #f2f2f7; } }
 .fab { position: fixed; z-index: 2147483647; width: var(--fs, 52px); height: var(--fs, 52px); border-radius: 14px; color: #fff;
   background: rgba(30,30,30,.55); box-shadow: 0 2px 8px rgba(0,0,0,.25), inset 0 0 0 1px rgba(255,255,255,.16), 0 0 0 1px rgba(0,0,0,.16);
-  display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; touch-action: none; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; cursor: pointer;
   opacity: 1; transition: opacity .35s, transform .15s; }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .fab, .gear { background: rgba(30,30,30,.38); -webkit-backdrop-filter: blur(12px) saturate(140%); backdrop-filter: blur(12px) saturate(140%); } }
@@ -1681,7 +1998,7 @@ const UI_CSS = `
 @keyframes sp { to { transform: rotate(360deg); } }
 .gear { position: fixed; z-index: 2147483647; width: 24px; height: 24px; border-radius: 8px; background: rgba(30,30,30,.55); color: #fff; font-size: 13px;
   display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,.25), inset 0 0 0 1px rgba(255,255,255,.16), 0 0 0 1px rgba(0,0,0,.16);
-  opacity: 1; transition: opacity .35s; cursor: pointer; user-select: none; -webkit-user-select: none; }
+  opacity: 1; transition: opacity .35s; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .toast { position: fixed; z-index: 2147483647; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: 88vw;
   background: rgba(20,20,22,.92); color: #fff; padding: 9px 14px; border-radius: 14px; font-size: 13px; text-align: center; pointer-events: none;
   box-shadow: 0 2px 12px rgba(0,0,0,.4); }
@@ -1691,18 +2008,19 @@ const UI_CSS = `
 .dscrim.on { opacity: 1; }
 .xt { position: fixed; z-index: 2147483646; width: 64px; height: 64px; border-radius: 50%; left: 50%; margin-left: -32px; bottom: calc(32px + env(safe-area-inset-bottom));
   display: flex; align-items: center; justify-content: center; font-size: 26px; color: #fff; background: rgba(28,28,30,.78); box-shadow: 0 2px 12px rgba(0,0,0,.4);
-  pointer-events: none; opacity: 0; transform: scale(.7); transition: transform .15s, opacity .15s, background .15s; }
+  pointer-events: none; opacity: 0; transform: scale(.7); transition: transform .15s, opacity .15s, background .15s; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .xt.on { opacity: 1; transform: scale(1); } .xt.on.near { transform: scale(1.3); background: rgba(220,38,38,.92); }
+.toast.st { bottom: calc(66px + env(safe-area-inset-bottom)); }
 .toast.act { pointer-events: auto; display: flex; gap: 14px; align-items: center; }
 .toast.act button { all: unset; cursor: pointer; font-weight: 700; color: #93c5fd; padding: 4px 6px; }
-.sheet { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; max-height: 82vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+.sheet { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; max-height: 82vh; max-height: 82dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
   background: var(--bg); color: var(--fg); border-radius: 18px 18px 0 0; padding: 14px 16px calc(20px + env(safe-area-inset-bottom));
   box-shadow: 0 -4px 24px rgba(0,0,0,.35); max-width: 560px; margin: 0 auto; }
 .sheet h2 { margin: 0 0 4px; font-size: 17px; }
 .sheet .sub { color: var(--mut); font-size: 12px; margin-bottom: 10px; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
 .row .lbl { flex: 1; min-width: 0; } .lbl small { display: block; display: block; color: var(--mut); font-size: 12px; }
-select, input[type=text], textarea { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; max-width: 52%; }
+select, input[type=text], textarea { font: inherit; font-size: 16px; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; max-width: 52%; }
 textarea { width: 100%; max-width: 100%; min-height: 70px; } .block { display: block; padding: 10px 0; border-top: 1px solid var(--line); } .block .lbl { margin-bottom: 6px; }
 input[type=range] { width: 46%; }
 .sw { position: relative; width: 46px; height: 28px; flex: none; }
@@ -1719,7 +2037,7 @@ details { border-top: 1px solid var(--line); padding: 8px 0; } summary { font-we
 
 const UI = (() => {
   let FS = 52, GS = 24, dimTimer = 0;
-  let host = null, root = null, wrap = null, fab = null, core = null, gear = null, xt = null, dscrim = null, near = false, hidden = false, sheetEl = null, scrim = null, toastEl = null, toastTimer = 0;
+  let host = null, root = null, wrap = null, fab = null, core = null, gear = null, xt = null, dscrim = null, near = false, hidden = false, sheetEl = null, scrim = null, toastEl = null, toastTimer = 0, statusEl = null;
   const cb = { tap: () => {}, dismiss: () => {}, peek: () => {}, imagesNow: () => {}, clear: async () => '' };
   let pos = { side: 'r', y: 0.7 };
   const POS_KEY = 'pos:' + location.hostname;
@@ -1782,7 +2100,10 @@ const UI = (() => {
     fab.addEventListener('pointermove', (e) => {
       if (!down) return;
       const dx = e.clientX - sx, dy = e.clientY - sy;
-      if (!moved && Math.hypot(dx, dy) > 9) { moved = true; clearTimeout(timer); fab.classList.add('drag'); showX(true); }
+      if (!moved && Math.hypot(dx, dy) > 9) {
+        moved = true; clearTimeout(timer); fab.classList.add('drag'); showX(true);
+        if (peeking) { peeking = false; fab.classList.remove('peeking'); cb.peek(false); }   // đang giữ xem bản gốc mà kéo: trả bản dịch ngay
+      }
       if (moved) {
         fab.style.left = (ox + dx) + 'px'; fab.style.top = (oy + dy) + 'px';
         gear.style.left = (ox + dx + (FS - GS) / 2) + 'px'; gear.style.top = (oy + dy - 20) + 'px';
@@ -1794,15 +2115,17 @@ const UI = (() => {
       down = false; clearTimeout(timer);
       try { fab.releasePointerCapture(pid); } catch (_) { /* bỏ qua */ }
       fab.classList.remove('drag');
+      const wasPeek = peeking;
+      if (peeking) { peeking = false; fab.classList.remove('peeking'); cb.peek(false); }   // luôn tắt peek TRƯỚC khi ẩn / lưu vị trí (H-A)
       const hit = moved && near && e.type === 'pointerup';
       showX(false);
       if (hit) { cb.dismiss(); return; }
-      if (peeking) { fab.classList.remove('peeking'); cb.peek(false); return; }
       if (moved && e.type === 'pointerup') {
         const r = fab.getBoundingClientRect();
         pos = { side: r.left + FS / 2 < window.innerWidth / 2 ? 'l' : 'r', y: Math.min(0.95, Math.max(0.03, r.top / window.innerHeight)) };
         place(); GMX.set(POS_KEY, pos);
-      } else if (!moved && e.type === 'pointerup') cb.tap();
+      } else if (wasPeek) { /* thả sau khi giữ: chỉ xem bản gốc, không phải bấm */ }
+      else if (!moved && e.type === 'pointerup') cb.tap();
       else place();
     };
     fab.addEventListener('pointerup', end);
@@ -1825,6 +2148,7 @@ const UI = (() => {
   /** Ẩn / hiện nút + bánh răng (sau khi kéo vào ⓧ). */
   function setHidden(v) {
     hidden = !!v;
+    if (hidden) status('');
     if (!fab) return;
     fab.style.display = gear.style.display = hidden ? 'none' : '';
     if (!hidden) place();
@@ -1856,6 +2180,15 @@ const UI = (() => {
     toastEl = h('div', { class: 'toast', text: msg });
     wrap.append(toastEl);
     if (ms !== 0) toastTimer = setTimeout(() => { if (toastEl) toastEl.remove(); toastEl = null; }, ms || 3200);
+  }
+
+  /** Dòng tiến độ (tải model...) ở khe riêng, KHÔNG đè thông báo / nút Hoàn tác. msg rỗng = xoá. */
+  function status(msg) {
+    if (!wrap) return;
+    if (!msg) { if (statusEl) statusEl.remove(); statusEl = null; return; }
+    if (hidden) return;                       // nút đang ẩn: không hiện tiến độ
+    if (!statusEl) { statusEl = h('div', { class: 'toast st' }); wrap.append(statusEl); }
+    statusEl.textContent = msg;
   }
 
   function closeSheet() { if (sheetEl) { sheetEl.remove(); scrim.remove(); sheetEl = scrim = null; } }
@@ -1934,12 +2267,12 @@ const UI = (() => {
   }
 
   return {
-    mount, setState, setTitle, toast, toastAction, setHidden, openSheet, closeSheet,
+    mount, setState, setTitle, toast, status, toastAction, setHidden, openSheet, closeSheet,
     on(o) { Object.assign(cb, o); },
     setInfo(i) { Object.assign(info, i); },
     get state() { return state; },
     get host() { return host; },
-    el() { return { fab, core, gear, xt, get toastEl() { return toastEl; } }; },
+    el() { return { fab, core, gear, xt, get toastEl() { return toastEl; }, get statusEl() { return statusEl; } }; },
     get hidden() { return hidden; },
   };
 })();
@@ -1955,7 +2288,7 @@ const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', '
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Dịch chữ: không cookie (anonymous) để Google/Microsoft không gắn chữ với tài khoản đang đăng nhập; không gửi Referer.
-const Tr = createTranslator({ http: (o) => gmHttp(Object.assign({ anonymous: true }, o)), loadData });
+const Tr = createTranslator({ http: (o) => gmHttp(Object.assign({ anonymous: true }, o)), loadData, loadText });
 
 // ===================================================================== bộ nhớ dịch chữ
 const MEM_MAX = 6000;
@@ -1970,7 +2303,7 @@ const TCache = {
       if (v === undefined) {
         const r = await IDB.get('txt', k);
         v = typeof r === 'string' ? r : (r && typeof r.t === 'string' ? r.t : undefined);   // bản cũ lưu chuỗi trần
-        if (v !== undefined) this.memSet(k, v);
+        if (v !== undefined) { this.memSet(k, v); IDB.touch('txt', k, r); }   // LRU thật: lần dùng cuối
       }
       out[i] = v;
     }));
@@ -2006,6 +2339,7 @@ const TextTr = (() => {
   let backoff = 0;
   let active = false;
   let peeking = false;
+  let queued = new Set(), wantFull = false, retryTimer = 0, retryPass = 0, failed = 0;   // failed: số nút chữ của lô lỗi chưa dịch lại được
   const blockCache = new WeakMap();
   const hiddenBy = new Map();         // phần tử cha đang ẩn/không có khung -> các node chữ chờ hiện (IntersectionObserver, không quét định kỳ)
   const hideCount = new WeakMap();
@@ -2157,14 +2491,22 @@ const TextTr = (() => {
     return items;
   }
 
-  /** Quét + dịch. roots: danh sách node cần xét (mặc định cả body). Gần khung nhìn trước, rồi cả trang. */
+  /** Quét + dịch. roots: danh sách node cần xét (mặc định cả body). Gần khung nhìn trước, rồi cả trang.
+   *  Mỗi lô kiểm `live()` (còn bật + cùng đời epoch) trước khi gửi và trước khi áp dụng: dừng / ẩn là dừng gửi ngay. */
   async function tick(roots) {
-    if (!active || peeking || running || Date.now() < backoff) return;
+    if (!active || peeking) return;
+    if (running) {            // đang chạy: ghi nhớ phần cần quét, chạy tiếp ngay khi xong (không mất DOM mới)
+      if (roots && queued.size < 300) for (const r of roots) queued.add(r); else wantFull = true;
+      return;
+    }
+    if (Date.now() < backoff) return;
     if (Ctl.autoStarted && Ctl.passwordVisible()) { Ctl.stop(false); return; }   // trang đăng nhập hiện ra sau khi đã tự dịch
     running = true;
     const my = epoch;
+    const live = () => active && my === epoch;
+    let ok = true;
     try {
-      for (let round = 0; round < 8 && active && my === epoch; round++) {
+      for (let round = 0; round < 8 && live(); round++) {
         const found = collect(roots || [document.body || document.documentElement], 500);
         if (!found.length) break;
         UI.setTitle('Đang dịch chữ trên trang…');
@@ -2172,27 +2514,41 @@ const TextTr = (() => {
         const flush = async () => {
           if (!batch.length) return;
           const cur = batch; batch = []; chars = 0;
+          if (!live()) return;
           for (const f of cur) attempted.add(f.node);
-          try {
-            await translateBatch(cur);
-          } catch (e) {
-            for (const f of cur) attempted.delete(f.node);
-            backoff = Date.now() + 12000;
-            Ctl.onError('Không dịch được chữ: ' + (e.message || e));
-            throw e;
+          let err = null;
+          for (let attempt = 0; attempt < 3 && live(); attempt++) {     // lỗi mạng / 429: thử lại 3 lần (chờ 1,5 s rồi 4 s)
+            try { await translateBatch(cur); err = null; break; } catch (e) { err = e; if (attempt < 2) await sleep(attempt === 0 ? 1500 : 4000); }
           }
-          if (active && my === epoch) apply(cur);
+          if (!live()) return;                                          // đã dừng giữa chừng: không báo lỗi, không áp dụng
+          if (err) {
+            for (const f of cur) attempted.delete(f.node);              // đánh dấu CHƯA dịch: lượt quét sau (bấm lại / DOM đổi / hẹn giờ) thử lại
+            failed += cur.length; ok = false;
+            backoff = Date.now() + 12000;
+            Ctl.onError('Không dịch được chữ: ' + (err.message || err));
+            if (retryPass < 3 && !retryTimer) { retryPass++; retryTimer = setTimeout(() => { retryTimer = 0; tick(null); }, 12500 + Math.random() * 2500); }
+            throw err;
+          }
+          apply(cur);
         };
         for (const f of found) {
+          if (!live()) break;
           if (batch.length >= 50 || chars + f.text.length > 4500) await flush();
+          if (!live()) break;
           batch.push(f); chars += f.text.length;
         }
-        await flush();
+        if (live()) await flush();
         if (roots) break;
-        if (round === 7 && !moreTimer) moreTimer = setTimeout(() => { moreTimer = 0; tick(null); }, 1200);   // trang dài: tiếp tục phần còn lại
+        if (round === 7 && live() && !moreTimer) moreTimer = setTimeout(() => { moreTimer = 0; tick(null); }, 1200);   // trang dài: tiếp tục phần còn lại
         await sleep(60);
       }
-    } catch (e) { /* đã báo */ } finally { running = false; Ctl.refresh(); }
+      if (ok && live() && !roots) { failed = 0; retryPass = 0; }
+    } catch (e) { /* đã báo */ } finally {
+      running = false;
+      if (active && my !== epoch) setTimeout(() => tick(null), 0);       // tắt rồi bật lại (Hoàn tác / bấm 2 lần) lúc lô còn chạy: quét lại toàn bộ
+      else if (active && (queued.size || wantFull)) { const r = wantFull ? null : [...queued]; queued = new Set(); wantFull = false; setTimeout(() => tick(r), 50); }
+      Ctl.refresh();
+    }
   }
 
   function onMutations(recs) {
@@ -2214,7 +2570,7 @@ const TextTr = (() => {
     if (!flushTimer && pend.size) flushTimer = setTimeout(() => {
       flushTimer = 0;
       const roots = [...pend]; pend = new Set();
-      tick(roots);
+      tick(failed > 0 ? null : roots);     // còn nút lỗi: quét cả trang để thử lại luôn
     }, 450);
   }
 
@@ -2229,24 +2585,27 @@ const TextTr = (() => {
     }
     fonts.clear();
     attempted = new WeakSet();
+    queued = new Set(); wantFull = false;
   }
 
   return {
     get active() { return active; },
     get count() { return entries.size; },
     get busy() { return running || pend.size > 0; },
+    get failed() { return failed; },
+    get peeking() { return peeking; },
     start() {
       if (active) return;
-      active = true; epoch++; backoff = 0;
+      active = true; epoch++; backoff = 0; peeking = false; failed = 0; retryPass = 0;
       mo = new MutationObserver(onMutations);
       mo.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true });
       if (typeof IntersectionObserver === 'function') io = new IntersectionObserver(onIntersect, { rootMargin: '300px 0px' });
       tick(null);
     },
     stop() {
-      active = false; epoch++;
+      active = false; epoch++; peeking = false; failed = 0;
       if (mo) mo.disconnect(); mo = null;
-      clearTimeout(flushTimer); flushTimer = 0; clearTimeout(moreTimer); moreTimer = 0; pend = new Set();
+      clearTimeout(flushTimer); flushTimer = 0; clearTimeout(moreTimer); moreTimer = 0; clearTimeout(retryTimer); retryTimer = 0; pend = new Set();
       if (io) io.disconnect(); io = null; hiddenBy.clear();
       restoreAll();
     },
@@ -2255,6 +2614,7 @@ const TextTr = (() => {
       for (const [node, e] of entries) {
         if (on) { if (node.data === e.translated) node.data = e.original; } else if (node.data === e.original) node.data = e.translated;
       }
+      if (!on && active) setTimeout(() => tick(null), 250);     // DOM đổi lúc đang xem bản gốc: dịch bù
     },
     tick,
     resetCache() { attempted = new WeakSet(); },
@@ -2500,8 +2860,11 @@ const Imgs = (() => {
     const hint = await IDB.get('img', 's:' + hash53(base));     // kích thước đã biết -> tra cache khỏi tải lại ảnh
     if (hint && hint.W) {
       const k = base + '|' + hint.W + 'x' + hint.H;
-      const hit = results.get(k) || await IDB.get('img', 'k:' + hash53(k));
+      let hit = results.get(k);
+      const fromDb = !hit;
+      if (!hit) hit = await IDB.get('img', 'k:' + hash53(k));
       if (hit && Array.isArray(hit.blocks)) {
+        if (fromDb) { IDB.touch('img', 'k:' + hash53(k), hit); IDB.touch('img', 's:' + hash53(base), hint); }   // LRU thật
         it.key = k; it.W = hit.W; it.H = hit.H; it.all = hit.blocks.map((b) => Object.assign({}, b)); it.status = 'done'; it.done = [[0, it.H]];
         resSet(k, hit);
         return;
@@ -2520,6 +2883,8 @@ const Imgs = (() => {
     return [Math.max(0, -r.top) * k, Math.min(r.height, window.innerHeight - r.top) * k];
   }
 
+  function releaseItem(it) { if (it.slicer) { try { it.slicer.close(); } catch (e) { /* bỏ qua */ } it.slicer = null; } it.blob = null; }
+
   /** Chỉ giữ MỘT bitmap đã giải mã (ảnh đang xử lý): ảnh khác dở dang nhả bitmap để không đầy RAM. */
   function releaseOthers(cur) {
     for (const o of items.values()) if (o !== cur && o.slicer) o.slicer.release();
@@ -2527,10 +2892,13 @@ const Imgs = (() => {
 
   async function step(it) {
     const my = epoch;
+    const stale = () => !active || my !== epoch;
+    const bail = () => { releaseItem(it); if (it.status === 'running') it.status = 'idle'; };     // đã dừng: nhả ảnh đã giải mã + blob
     it.status = 'running'; paint(it);
     try {
       releaseOthers(it);
       await ensureSource(it);
+      if (stale()) { bail(); return; }
       if (it.status === 'done') { render(it); return; }
       const scale = Math.min(1, OCR_MAX_W / it.W);
       const sliceH = Math.max(400, Math.round(IMG_SLICE / scale));
@@ -2538,7 +2906,7 @@ const Imgs = (() => {
       if (!plan.length) { await translateBlocks(it); finish(it); return; }
       const s = plan[0];
       const { rgba, w, h } = await it.slicer.slice(s.y, s.h, scale);
-      if (!active || my !== epoch) { it.status = 'idle'; paint(it); return; }
+      if (stale()) { bail(); return; }
       const forced = Settings.v.ocrLang;
       const auto = forced === 'auto';
       const t0 = Date.now();
@@ -2546,7 +2914,7 @@ const Imgs = (() => {
       it.ocrMs = (it.ocrMs || 0) + (Date.now() - t0);
       (it.sl = it.sl || []).push({ w, h, det: res.ms.det, rec: res.ms.rec, wall: Date.now() - t0, used: res.used, avg: res.avg });
       (it.langs = it.langs || []).push(res.used);
-      if (!active || my !== epoch) { it.status = 'idle'; paint(it); return; }
+      if (stale()) { bail(); return; }
       if (auto && res.blocks.length >= 2 && res.avg >= 0.8) lastOcr = res.used;
       const src = forced === 'ja' ? 'ja' : forced === 'zh' ? 'zh' : forced === 'ko' ? 'ko' : forced === 'en' ? 'en' : 'auto';
       const nb = res.blocks.map((b) => ({
@@ -2556,11 +2924,13 @@ const Imgs = (() => {
       TASSlices.mergeBlocks(it.all, nb);
       it.done.push([s.y, s.y + s.h]);
       await translateBlocks(it);
+      if (stale()) { bail(); return; }
       it.step++;
       it.fails = 0;
       const left = TASSlices.planWork(it.H, sliceH, Math.round(IMG_OVERLAP / scale), it.done, null);
       if (!left.length) finish(it); else { it.status = 'idle'; render(it); }
     } catch (e) {
+      if (stale()) { bail(); return; }                // lỗi do đã huỷ (dừng / ẩn): không tính là ảnh lỗi
       console.warn('[TAS] ảnh lỗi', it.src, e);
       it.fails = (it.fails || 0) + 1;
       it.status = 'error'; it.err = (e && e.message) || String(e);
@@ -2639,7 +3009,7 @@ const Imgs = (() => {
 
   // ------------------------------------------------------------ vẽ
   function ensureCont(it) {
-    if (it.cont) return;
+    if (it.cont || !active) return;
     ensureLayer();
     it.cont = h('div', { class: 'img', style: 'display:none' });
     it.badge = h('div', { class: 'bd' });
@@ -2649,6 +3019,7 @@ const Imgs = (() => {
   }
   function paint(it) {
     ensureCont(it);
+    if (!it.badge) return;
     const dead = it.status === 'error' && it.fails > 2;     // còn đang tự thử lại thì chưa hiện dấu đỏ
     const c = it.status === 'running' ? 'run' : dead ? 'err' : it.status === 'done' ? 'done' : '';
     it.badge.className = 'bd ' + c;
@@ -2657,6 +3028,7 @@ const Imgs = (() => {
   }
   function render(it) {
     ensureCont(it);
+    if (!it.cont) return;
     for (const b of it.boxes) b.div.remove();
     it.boxes = [];
     for (const b of it.all.filter(keepBlock)) {
@@ -2741,7 +3113,7 @@ const Imgs = (() => {
       window.addEventListener('scroll', this.onScroll, { passive: true });
       window.addEventListener('resize', schedPos);
       scan();
-      for (const it of items.values()) { ensureCont(it); if (io) io.observe(it.el); if (it.status === 'done' || it.all.length) render(it); }
+      for (const it of items.values()) { ensureCont(it); if (ro) ro.observe(it.el); if (io) io.observe(it.el); if (it.status === 'done' || it.all.length) render(it); }
       schedPos(); pump();
     },
     onScroll() { clearTimeout(posTimer); posTimer = setTimeout(() => { schedPos(); rescan(); }, 120); },
@@ -2755,13 +3127,17 @@ const Imgs = (() => {
       document.removeEventListener('load', rescan, true);
       window.removeEventListener('scroll', this.onScroll);
       window.removeEventListener('resize', schedPos);
-      for (const it of items.values()) { if (it.cont) it.cont.style.display = 'none'; if (it.status === 'running') it.status = 'idle'; }
-      if (layerHost) layerHost.style.display = 'none';
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      // nhả hết: ảnh đã giải mã, blob, lớp phủ khỏi DOM (kết quả đã đọc vẫn giữ trong it.all -> bật lại là vẽ lại ngay)
+      for (const it of items.values()) { if (it.status === 'running') it.status = 'idle'; releaseItem(it); it.cont = null; it.badge = null; it.boxes = []; it.lw = -1; }
+      if (layerHost) layerHost.remove();
+      layerHost = layerRoot = layerWrap = styleEl = null;
     },
     resume() { if (layerHost) layerHost.style.display = ''; },
+    get hasLayer() { return !!layerHost && layerHost.isConnected; },
     peek(on) { if (layerWrap) layerWrap.classList.toggle('hide', on); },
     setOpacity(v) { if (layerWrap) layerWrap.style.setProperty('--op', String(v)); },
-    sweep() { return Promise.all([IDB.sweep('img', 3000, 200 * 1024 * 1024), IDB.sweep('txt', 20000, 40 * 1024 * 1024)]); },
+    sweep() { return Promise.all([IDB.sweep('img', 3000, 200 * 1024 * 1024), IDB.sweep('txt', 20000, 40 * 1024 * 1024), IDB.sweepVersions()]); },
     reset() {   // đổi cài đặt dịch: bỏ kết quả cũ
       for (const it of [...items.values()]) dropItem(it);
       items.clear(); results.clear(); lastOcr = '';
@@ -2780,7 +3156,7 @@ function registerMenu(label, fn) {
 }
 
 const Ctl = (() => {
-  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false, dismissed = false, wasOn = false, wasImgs = false, autoStarted = false;
+  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false, dismissed = false, wasOn = false, wasImgs = false, wasAuto = false, autoStarted = false;
   const SITE = location.hostname;
   const OFF_KEY = 'tas:off:' + SITE;
 
@@ -2827,8 +3203,10 @@ const Ctl = (() => {
     const working = TextTr.busy || (imagesOn && (c.run + c.queued > 0));
     const label = imagesOn && c.total ? `${c.done}/${c.total}` : '';
     const errNote = c.err ? ` (${c.err} ảnh lỗi — bấm dấu đỏ để thử lại)` : '';
-    UI.setState(Date.now() - errAt < 4000 ? 'error' : working ? 'working' : 'translated', Date.now() - errAt < 4000 ? '!' : label);
-    UI.setTitle(imagesOn ? `Dịch web: ${c.done}/${c.total} ảnh${errNote}. Bấm để tắt.` : 'Đã dịch chữ trang. Bấm để tắt.');
+    const textErr = TextTr.failed > 0;                          // còn chữ chưa dịch được (lỗi mạng...): chấm đỏ tới khi dịch bù xong
+    const showErr = textErr || Date.now() - errAt < 4000;
+    UI.setState(showErr ? 'error' : working ? 'working' : 'translated', showErr ? '!' : label);
+    UI.setTitle(textErr ? `Còn ${TextTr.failed} đoạn chữ chưa dịch được — sẽ tự thử lại; tắt rồi bật nút để thử ngay.` : imagesOn ? `Dịch web: ${c.done}/${c.total} ảnh${errNote}. Bấm để tắt.` : 'Đã dịch chữ trang. Bấm để tắt.');
     UI.setInfo({ mode: Ocr.mode === 'worker' ? 'Web Worker' : Ocr.mode === 'main' ? 'luồng chính' : '', engine: Settings.v.engine });
   }
 
@@ -2844,14 +3222,15 @@ const Ctl = (() => {
   }
   function startImages() {
     imagesOn = true;
-    Ocr.setStatus((m) => { if (m) UI.toast(m, 0); else UI.toast('', 1); });
+    Ocr.setStatus((m) => UI.status(m));      // khe riêng: không đè thông báo / nút Hoàn tác
     Imgs.resume(); Imgs.start();
     refresh();
   }
-  function stop(byUser) {
+  /** hard: ẩn nút (dismiss) -> dừng luôn worker OCR (dựng lại khi cần). Dừng thường chỉ huỷ việc đang tải / chờ. */
+  function stop(byUser, hard) {
     if (!active) return;
     active = false; imagesOn = false;
-    TextTr.stop(); Imgs.stop();
+    TextTr.stop(); Imgs.stop(); Ocr.abort(!!hard); UI.status('');
     autoStarted = false;
     if (byUser) { userOff = true; try { sessionStorage.setItem(OFF_KEY, '1'); } catch (e) { /* bỏ qua */ } }
     UI.toast('', 1);
@@ -2874,10 +3253,10 @@ const Ctl = (() => {
   /** Kéo nút vào ⓧ: tắt dịch (trả y hệt), ẩn nút + bánh răng, dừng tự dịch tới khi tải lại / Hoàn tác / menu. */
   function dismiss() {
     if (dismissed) return;
-    wasOn = active; wasImgs = imagesOn;
-    if (active) stop(false);              // false: không ghi cờ "người dùng tắt" vào sessionStorage — tải lại là có nút lại
+    wasOn = active; wasImgs = imagesOn; wasAuto = autoStarted;
+    if (active) stop(false, true);              // false: không ghi cờ "người dùng tắt" vào sessionStorage — tải lại là có nút lại
     dismissed = true; userOff = true;
-    UI.closeSheet(); UI.setHidden(true);
+    UI.closeSheet(); UI.setHidden(true); UI.status('');
     UI.toastAction('Đã ẩn nút dịch — tải lại trang để hiện lại', 'Hoàn tác', () => reshow(true), 3000);
   }
   function reshow(retranslate) {
@@ -2885,8 +3264,8 @@ const Ctl = (() => {
     dismissed = false; userOff = false;
     try { sessionStorage.removeItem(OFF_KEY); } catch (e) { /* bỏ qua */ }
     UI.toast('', 1); UI.setHidden(false);
-    if (retranslate && wasOn) start({ images: wasImgs });
-    wasOn = false;
+    if (retranslate && wasOn) start({ images: wasImgs, auto: wasAuto });
+    wasOn = false; wasAuto = false;
     refresh();
     return true;
   }
@@ -2914,7 +3293,7 @@ const Ctl = (() => {
     Settings.onChange((s, prev) => {
       if (dismissed) return;
       if (s.target !== prev.target || s.engine !== prev.engine || s.glossary !== prev.glossary || s.ocrLang !== prev.ocrLang) {
-        if (active) { const im = imagesOn; stop(false); Imgs.reset(); start({ images: im }); }
+        if (active) { const im = imagesOn, au = autoStarted; stop(false); Imgs.reset(); start({ images: im, auto: au }); }
       }
       if (s.webTranslate && !prev.webTranslate) autoDecide(0);
       if (s.opacity !== prev.opacity) Imgs.setOpacity(s.opacity);

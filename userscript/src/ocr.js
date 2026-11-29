@@ -18,7 +18,8 @@ function createOcrEngine(ort) {
   let detSess = null;
   const recs = {};            // name -> {sess, dict}
   let yieldFn = null;         // luồng chính: nhường giữa các bước để trang còn cuộn được
-  let BATCH = 6;
+  let BATCH = 6, mainMax = 0;
+  let TILE = 224, MARGIN = 64, BAND = 96;   // luồng chính: det chạy theo dải TILE hàng (+ lề MARGIN), blit theo dải BAND hàng -> mỗi lần chặn luồng ngắn
 
   async function mkSession(buf) {
     return ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
@@ -26,13 +27,13 @@ function createOcrEngine(ort) {
 
   // ------------------------------------------------------------ tiền xử lý
   /** Cắt vùng [sx0,sy0,sx1,sy1) của RGBA, đổi cỡ bilinear về ow x oh, ghi vào dst (CHW, BGR) tại offset (dx cột, bề rộng dstW). */
-  function blit(rgba, W, H, sx0, sy0, sx1, sy1, ow, oh, dst, dstW, dx, mean, std) {
+  function blit(rgba, W, H, sx0, sy0, sx1, sy1, ow, oh, dst, dstW, dx, mean, std, ya, yb) {
     const plane = dstW * oh;
     const sw = sx1 - sx0, sh = sy1 - sy0;
     const kx = sw / ow, ky = sh / oh;
     const m0 = mean[0], m1 = mean[1], m2 = mean[2];
     const i0 = 1 / (255 * std[0]), i1 = 1 / (255 * std[1]), i2 = 1 / (255 * std[2]);
-    for (let y = 0; y < oh; y++) {
+    for (let y = ya || 0, ye = yb === undefined ? oh : yb; y < ye; y++) {
       let fy = (y + 0.5) * ky - 0.5 + sy0;
       if (fy < 0) fy = 0; else if (fy > H - 1) fy = H - 1;
       const y0 = fy | 0, y1 = y0 + 1 < H ? y0 + 1 : y0, wy = fy - y0;
@@ -57,25 +58,43 @@ function createOcrEngine(ort) {
 
   async function detect(rgba, W, H, maxSide) {
     let s = 1;
+    if (yieldFn && mainMax) maxSide = Math.min(maxSide, mainMax);
     const mx = Math.max(W, H), mn = Math.min(W, H);
     if (mx > maxSide) s = maxSide / mx;
     if (mn * s < 320 && mx * s < maxSide) s = Math.min(maxSide / mx, 320 / mn);   // ảnh nhỏ: phóng lên cho det thấy chữ
     const nw = Math.max(32, Math.round((W * s) / 32) * 32);
     const nh = Math.max(32, Math.round((H * s) / 32) * 32);
     const data = new Float32Array(3 * nw * nh);
-    blit(rgba, W, H, 0, 0, W, H, nw, nh, data, nw, 0, DET_MEAN, DET_STD);
-    if (yieldFn) await yieldFn();
-    const out = await detSess.run({ [detSess.inputNames[0]]: new ort.Tensor('float32', data, [1, 3, nh, nw]) });
-    if (yieldFn) await yieldFn();
-    const prob = out[detSess.outputNames[0]].data;
-    const dims = out[detSess.outputNames[0]].dims;
-    const ph = dims[dims.length - 2], pw = dims[dims.length - 1];
+    if (yieldFn) { for (let y0 = 0; y0 < nh; y0 += BAND) { blit(rgba, W, H, 0, 0, W, H, nw, nh, data, nw, 0, DET_MEAN, DET_STD, y0, Math.min(nh, y0 + BAND)); await yieldFn(); } }
+    else blit(rgba, W, H, 0, 0, W, H, nw, nh, data, nw, 0, DET_MEAN, DET_STD);
+    let prob, ph, pw;
+    if (yieldFn && nh > TILE + 2 * MARGIN) {
+      // Luồng chính: một lần session.run là MỘT khối đồng bộ (wasm 1 luồng) -> chạy theo dải hàng, ghép bản đồ xác suất, nhường luồng giữa các dải.
+      ph = nh; pw = nw; prob = new Float32Array(nw * nh);
+      for (let a = 0; a < nh; a += TILE) {
+        const b = Math.min(nh, a + TILE), ra = Math.max(0, a - MARGIN), rb = Math.min(nh, b + MARGIN), th = rb - ra;
+        const t = new Float32Array(3 * nw * th);
+        for (let ch = 0; ch < 3; ch++) t.set(data.subarray(ch * nw * nh + ra * nw, ch * nw * nh + rb * nw), ch * nw * th);
+        const o = (await detSess.run({ [detSess.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, th, nw]) }))[detSess.outputNames[0]];
+        if (o.dims[o.dims.length - 2] !== th || o.dims[o.dims.length - 1] !== nw) throw new Error('det: đầu ra lệch cỡ đầu vào');
+        prob.set(o.data.subarray((a - ra) * nw, (a - ra) * nw + (b - a) * nw), a * nw);
+        await yieldFn();
+      }
+    } else {
+      if (yieldFn) await yieldFn();
+      const out = await detSess.run({ [detSess.inputNames[0]]: new ort.Tensor('float32', data, [1, 3, nh, nw]) });
+      if (yieldFn) await yieldFn();
+      prob = out[detSess.outputNames[0]].data;
+      const dims = out[detSess.outputNames[0]].dims;
+      ph = dims[dims.length - 2]; pw = dims[dims.length - 1];
+    }
     const thr = 0.3, boxThr = 0.55, ratio = 1.5;
     const seen = new Uint8Array(pw * ph);
     const stack = new Int32Array(pw * ph);
     const boxes = [];
     const sx = W / pw, sy = H / ph;
     for (let i0 = 0; i0 < pw * ph; i0++) {
+      if (yieldFn && i0 && (i0 & 0x3ffff) === 0) await yieldFn();   // quét bản đồ ~1.4 M điểm: nhường luồng mỗi 262 k điểm
       if (seen[i0] || prob[i0] <= thr) continue;
       let sp = 0;
       stack[sp++] = i0; seen[i0] = 1;
@@ -151,6 +170,7 @@ function createOcrEngine(ort) {
       });
       if (yieldFn) await yieldFn();
       const out = await rec.sess.run({ [rec.sess.inputNames[0]]: new ort.Tensor('float32', data, [grp.length, 3, REC_H, maxW]) });
+      if (yieldFn) await yieldFn();
       const o = out[rec.sess.outputNames[0]];
       const T = o.dims[1], C = o.dims[2];
       const od = o.data;
@@ -315,7 +335,8 @@ function createOcrEngine(ort) {
 
   return {
     async init(o) {
-      if (o.yieldMain) { yieldFn = () => new Promise((r) => setTimeout(r, 0)); BATCH = 3; }
+      if (o.yieldMain) { yieldFn = () => new Promise((r) => setTimeout(r, 0)); BATCH = 1; if (o.tile) TILE = o.tile; }   // từng dòng một: mỗi lần run ngắn, nhường luồng giữa các dòng
+      if (o.mainMaxSide) mainMax = o.mainMaxSide;
       detSess = await mkSession(o.det);
       return true;
     },

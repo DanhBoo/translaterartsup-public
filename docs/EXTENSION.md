@@ -173,3 +173,5 @@ node extension/test/live_page.mjs "<url truyện>" <tên> --ocr=ko --secs=70 --s
 ```
 
 Kiểm tay: cài extension → mở một trang ngoại ngữ (tự dịch) → bấm nút (tắt) → bấm lại (hiện ngay) → giữ nút → kéo nút → Alt+T / Alt+Y / chuột phải; popup: đổi ngôn ngữ đích, sửa danh sách loại trừ, **Xoá bộ nhớ dịch**.
+
+**0.1.3 (T26):** đổi cài đặt khi đang ẩn bằng ⓧ không còn gỡ toast Hoàn tác; Hoàn tác trả lại phiên "Dịch web" tự bật đúng là tự bật (`pm.start({auto:true})`); popup **Hiện nút dịch** đi qua background (`tas:tab-show`) nên tab mở trước khi cài vẫn được chèn content script; dừng rồi bật lại ngay không để tick/job chữ của phiên cũ ghi đè `textJob`/`textBusy` của phiên mới.

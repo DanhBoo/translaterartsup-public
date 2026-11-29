@@ -27,7 +27,7 @@ const UI_CSS = `
   --acc: #60a5fa; --card: #2c2c2e; --btn: rgba(44,44,46,.94); --btnfg: #f2f2f7; } }
 .fab { position: fixed; z-index: 2147483647; width: var(--fs, 52px); height: var(--fs, 52px); border-radius: 14px; color: #fff;
   background: rgba(30,30,30,.55); box-shadow: 0 2px 8px rgba(0,0,0,.25), inset 0 0 0 1px rgba(255,255,255,.16), 0 0 0 1px rgba(0,0,0,.16);
-  display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; touch-action: none; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; cursor: pointer;
   opacity: 1; transition: opacity .35s, transform .15s; }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .fab, .gear { background: rgba(30,30,30,.38); -webkit-backdrop-filter: blur(12px) saturate(140%); backdrop-filter: blur(12px) saturate(140%); } }
@@ -46,7 +46,7 @@ const UI_CSS = `
 @keyframes sp { to { transform: rotate(360deg); } }
 .gear { position: fixed; z-index: 2147483647; width: 24px; height: 24px; border-radius: 8px; background: rgba(30,30,30,.55); color: #fff; font-size: 13px;
   display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,.25), inset 0 0 0 1px rgba(255,255,255,.16), 0 0 0 1px rgba(0,0,0,.16);
-  opacity: 1; transition: opacity .35s; cursor: pointer; user-select: none; -webkit-user-select: none; }
+  opacity: 1; transition: opacity .35s; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .toast { position: fixed; z-index: 2147483647; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: 88vw;
   background: rgba(20,20,22,.92); color: #fff; padding: 9px 14px; border-radius: 14px; font-size: 13px; text-align: center; pointer-events: none;
   box-shadow: 0 2px 12px rgba(0,0,0,.4); }
@@ -56,18 +56,19 @@ const UI_CSS = `
 .dscrim.on { opacity: 1; }
 .xt { position: fixed; z-index: 2147483646; width: 64px; height: 64px; border-radius: 50%; left: 50%; margin-left: -32px; bottom: calc(32px + env(safe-area-inset-bottom));
   display: flex; align-items: center; justify-content: center; font-size: 26px; color: #fff; background: rgba(28,28,30,.78); box-shadow: 0 2px 12px rgba(0,0,0,.4);
-  pointer-events: none; opacity: 0; transform: scale(.7); transition: transform .15s, opacity .15s, background .15s; }
+  pointer-events: none; opacity: 0; transform: scale(.7); transition: transform .15s, opacity .15s, background .15s; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .xt.on { opacity: 1; transform: scale(1); } .xt.on.near { transform: scale(1.3); background: rgba(220,38,38,.92); }
+.toast.st { bottom: calc(66px + env(safe-area-inset-bottom)); }
 .toast.act { pointer-events: auto; display: flex; gap: 14px; align-items: center; }
 .toast.act button { all: unset; cursor: pointer; font-weight: 700; color: #93c5fd; padding: 4px 6px; }
-.sheet { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; max-height: 82vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+.sheet { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; max-height: 82vh; max-height: 82dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
   background: var(--bg); color: var(--fg); border-radius: 18px 18px 0 0; padding: 14px 16px calc(20px + env(safe-area-inset-bottom));
   box-shadow: 0 -4px 24px rgba(0,0,0,.35); max-width: 560px; margin: 0 auto; }
 .sheet h2 { margin: 0 0 4px; font-size: 17px; }
 .sheet .sub { color: var(--mut); font-size: 12px; margin-bottom: 10px; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
 .row .lbl { flex: 1; min-width: 0; } .lbl small { display: block; display: block; color: var(--mut); font-size: 12px; }
-select, input[type=text], textarea { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; max-width: 52%; }
+select, input[type=text], textarea { font: inherit; font-size: 16px; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; max-width: 52%; }
 textarea { width: 100%; max-width: 100%; min-height: 70px; } .block { display: block; padding: 10px 0; border-top: 1px solid var(--line); } .block .lbl { margin-bottom: 6px; }
 input[type=range] { width: 46%; }
 .sw { position: relative; width: 46px; height: 28px; flex: none; }
@@ -84,7 +85,7 @@ details { border-top: 1px solid var(--line); padding: 8px 0; } summary { font-we
 
 const UI = (() => {
   let FS = 52, GS = 24, dimTimer = 0;
-  let host = null, root = null, wrap = null, fab = null, core = null, gear = null, xt = null, dscrim = null, near = false, hidden = false, sheetEl = null, scrim = null, toastEl = null, toastTimer = 0;
+  let host = null, root = null, wrap = null, fab = null, core = null, gear = null, xt = null, dscrim = null, near = false, hidden = false, sheetEl = null, scrim = null, toastEl = null, toastTimer = 0, statusEl = null;
   const cb = { tap: () => {}, dismiss: () => {}, peek: () => {}, imagesNow: () => {}, clear: async () => '' };
   let pos = { side: 'r', y: 0.7 };
   const POS_KEY = 'pos:' + location.hostname;
@@ -147,7 +148,10 @@ const UI = (() => {
     fab.addEventListener('pointermove', (e) => {
       if (!down) return;
       const dx = e.clientX - sx, dy = e.clientY - sy;
-      if (!moved && Math.hypot(dx, dy) > 9) { moved = true; clearTimeout(timer); fab.classList.add('drag'); showX(true); }
+      if (!moved && Math.hypot(dx, dy) > 9) {
+        moved = true; clearTimeout(timer); fab.classList.add('drag'); showX(true);
+        if (peeking) { peeking = false; fab.classList.remove('peeking'); cb.peek(false); }   // đang giữ xem bản gốc mà kéo: trả bản dịch ngay
+      }
       if (moved) {
         fab.style.left = (ox + dx) + 'px'; fab.style.top = (oy + dy) + 'px';
         gear.style.left = (ox + dx + (FS - GS) / 2) + 'px'; gear.style.top = (oy + dy - 20) + 'px';
@@ -159,15 +163,17 @@ const UI = (() => {
       down = false; clearTimeout(timer);
       try { fab.releasePointerCapture(pid); } catch (_) { /* bỏ qua */ }
       fab.classList.remove('drag');
+      const wasPeek = peeking;
+      if (peeking) { peeking = false; fab.classList.remove('peeking'); cb.peek(false); }   // luôn tắt peek TRƯỚC khi ẩn / lưu vị trí (H-A)
       const hit = moved && near && e.type === 'pointerup';
       showX(false);
       if (hit) { cb.dismiss(); return; }
-      if (peeking) { fab.classList.remove('peeking'); cb.peek(false); return; }
       if (moved && e.type === 'pointerup') {
         const r = fab.getBoundingClientRect();
         pos = { side: r.left + FS / 2 < window.innerWidth / 2 ? 'l' : 'r', y: Math.min(0.95, Math.max(0.03, r.top / window.innerHeight)) };
         place(); GMX.set(POS_KEY, pos);
-      } else if (!moved && e.type === 'pointerup') cb.tap();
+      } else if (wasPeek) { /* thả sau khi giữ: chỉ xem bản gốc, không phải bấm */ }
+      else if (!moved && e.type === 'pointerup') cb.tap();
       else place();
     };
     fab.addEventListener('pointerup', end);
@@ -190,6 +196,7 @@ const UI = (() => {
   /** Ẩn / hiện nút + bánh răng (sau khi kéo vào ⓧ). */
   function setHidden(v) {
     hidden = !!v;
+    if (hidden) status('');
     if (!fab) return;
     fab.style.display = gear.style.display = hidden ? 'none' : '';
     if (!hidden) place();
@@ -221,6 +228,15 @@ const UI = (() => {
     toastEl = h('div', { class: 'toast', text: msg });
     wrap.append(toastEl);
     if (ms !== 0) toastTimer = setTimeout(() => { if (toastEl) toastEl.remove(); toastEl = null; }, ms || 3200);
+  }
+
+  /** Dòng tiến độ (tải model...) ở khe riêng, KHÔNG đè thông báo / nút Hoàn tác. msg rỗng = xoá. */
+  function status(msg) {
+    if (!wrap) return;
+    if (!msg) { if (statusEl) statusEl.remove(); statusEl = null; return; }
+    if (hidden) return;                       // nút đang ẩn: không hiện tiến độ
+    if (!statusEl) { statusEl = h('div', { class: 'toast st' }); wrap.append(statusEl); }
+    statusEl.textContent = msg;
   }
 
   function closeSheet() { if (sheetEl) { sheetEl.remove(); scrim.remove(); sheetEl = scrim = null; } }
@@ -299,12 +315,12 @@ const UI = (() => {
   }
 
   return {
-    mount, setState, setTitle, toast, toastAction, setHidden, openSheet, closeSheet,
+    mount, setState, setTitle, toast, status, toastAction, setHidden, openSheet, closeSheet,
     on(o) { Object.assign(cb, o); },
     setInfo(i) { Object.assign(info, i); },
     get state() { return state; },
     get host() { return host; },
-    el() { return { fab, core, gear, xt, get toastEl() { return toastEl; } }; },
+    el() { return { fab, core, gear, xt, get toastEl() { return toastEl; }, get statusEl() { return statusEl; } }; },
     get hidden() { return hidden; },
   };
 })();

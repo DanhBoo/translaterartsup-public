@@ -193,6 +193,17 @@ async function main() {
   check('Alt+T khi đang ẩn: hiện lại nút và dịch', await p.eval('T.until(() => !T.api().dismissed && T.active(), 4000)'));
   await tap(); await sleep(200);
 
+  // ------------------------------------------------ 9. T26: Hoàn tác giữ phiên tự bật; đổi cài đặt khi đang ẩn không gỡ toast
+  await load('web.html');
+  await p.eval('T.until(() => T.active() && T.pm().auto, 5000)');
+  await dragBtn(await ctr('T.api().xEl'));
+  await p.eval(`T.H().fireChanged({ opacity: { newValue: 0.5 } })`); await sleep(200);
+  check('T26: đổi cài đặt khi đang ẩn: toast Hoàn tác còn, nút vẫn ẩn', !!(await p.eval('T.api().toastEl')) && (await p.eval('T.api().btn.hidden')) && (await p.eval('T.api().dismissed')));
+  const [ux2, uy2] = await ctr(`T.api().toastEl.querySelector('button')`);
+  await p.mouse('mouseMoved', ux2, uy2, 0); await p.mouse('mousePressed', ux2, uy2); await sleep(50); await p.mouse('mouseReleased', ux2, uy2, 0);
+  check('T26: Hoàn tác phiên tự bật: pm.auto vẫn true', await p.eval('T.until(() => T.active() && T.pm().auto === true, 3000)'));
+  await tap(); await sleep(200);
+
   check('không có lỗi JS', errors.length === 0, errors);
   await p.close();
   const failed = results.filter((r) => !r.ok);

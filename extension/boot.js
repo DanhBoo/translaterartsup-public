@@ -247,6 +247,7 @@
   }
 
   function updateVisibility() {
+    if (dismissed) return;                         // đang ẩn bằng ⓧ: đừng gỡ toast Hoàn tác / hiện lại nút
     const disabled = siteDisabled();
     if (disabled) {
       if (I.eng) I.eng.hide();
@@ -293,7 +294,9 @@
   }
 
   let wasOn = false;
+  let wasAuto = false;
   function dismissButton() {
+    wasAuto = !!(I.pm && I.pm.active && I.pm.auto);
     wasOn = !!(I.pm && I.pm.active) || !!(I.eng && I.eng.canPeek());
     I.userOff = true;
     if (I.eng) I.eng.hide();                       // trả chữ nguyên văn, gỡ lớp phủ ảnh, dừng hàng đợi + observer
@@ -315,8 +318,12 @@
     mount();
     btn.hidden = false;
     applyPos(false);
-    if (retranslate && wasOn) onTrigger();
+    if (retranslate && wasOn) {
+      if (wasAuto && I.pm && !I.pm.active) I.pm.start({ auto: true });   // phiên tự bật quay lại là phiên tự bật
+      else onTrigger();
+    }
     wasOn = false;
+    wasAuto = false;
     return true;
   }
   I.reshow = reshow;

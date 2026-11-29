@@ -9,7 +9,7 @@
 (function () {
   const preset = window.__TAS_HARNESS__ || {};
   const H = window.__TAS_HARNESS__ = {
-    log: [], captures: [], batches: [], comics: 0, aborted: new Set(),
+    log: [], softStopped: new Set(), sliceStarts: 0, sliceN: 0, captures: [], batches: [], comics: 0, aborted: new Set(),
     delayMs: 60, failNext: null, noServer: false, bubbles: null, hiddenAtCapture: [], decoy: true,
     tall: null, pmDelay: 350, pmLog: [], pmActive: 0, pmMax: 0, detected: preset.detected || '',
   };
@@ -131,7 +131,14 @@
         H.pmActive++;
         H.pmMax = Math.max(H.pmMax, H.pmActive);
         let ok;
-        if (H.progressive && msg.url && !/blocked/.test(msg.url)) {     // giả lập background gửi từng lát: nửa trên về trước
+        if (H.sliceN > 1 && msg.url && !/blocked/.test(msg.url)) {     // giả lập background gửi N lát lần lượt (như pageImage thật)
+          ok = true;
+          for (let k = 0; k < H.sliceN && ok; k++) {
+            if (H.softStopped.has(msg.reqId)) { ok = false; break; }   // tắt chế độ: không phát lát mới
+            H.sliceStarts++;
+            ok = await waitOrAbort(msg.reqId, H.pmDelay);
+          }
+        } else if (H.progressive && msg.url && !/blocked/.test(msg.url)) {     // giả lập background gửi từng lát: nửa trên về trước
           ok = await waitOrAbort(msg.reqId, H.pmDelay / 2);
           const nm = new URL(msg.url).pathname.split('/').pop();
           const inf = H.tall.images[nm] || [];
@@ -151,8 +158,11 @@
         const info = T.images[name];
         return { ok: true, width: T.width, height: T.height, blocks: info ? info.map(toBlock) : [] };
       }
+      case 'tas:warm':
+        return { ok: true, warm: true };
       case 'tas:abort':
-        if (msg.reqId) H.aborted.add(msg.reqId);
+        if (msg.reqId && msg.soft) H.softStopped.add(msg.reqId);
+        else if (msg.reqId) H.aborted.add(msg.reqId);
         return { ok: true };
       default:
         return undefined;
@@ -174,6 +184,7 @@
   // Giả lập lệnh từ background (Alt+T, Alt+Shift+T, menu chuột phải).
   H.command = (type) => listeners.message.forEach((fn) => fn({ type }));
   H.areas = areas;
+  H.fireChanged = (changes, area) => listeners.changed.forEach((fn) => fn(changes, area || 'sync'));
   H.ready = Promise.all([
     fetch('assets/bubbles.json').then((r) => r.json()).then((j) => { H.bubbles = j; }),
     fetch('assets/tall.json').then((r) => r.json()).then((j) => { H.tall = j; }),

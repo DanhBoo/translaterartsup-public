@@ -8,7 +8,7 @@ const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', '
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Dịch chữ: không cookie (anonymous) để Google/Microsoft không gắn chữ với tài khoản đang đăng nhập; không gửi Referer.
-const Tr = createTranslator({ http: (o) => gmHttp(Object.assign({ anonymous: true }, o)), loadData });
+const Tr = createTranslator({ http: (o) => gmHttp(Object.assign({ anonymous: true }, o)), loadData, loadText });
 
 // ===================================================================== bộ nhớ dịch chữ
 const MEM_MAX = 6000;
@@ -23,7 +23,7 @@ const TCache = {
       if (v === undefined) {
         const r = await IDB.get('txt', k);
         v = typeof r === 'string' ? r : (r && typeof r.t === 'string' ? r.t : undefined);   // bản cũ lưu chuỗi trần
-        if (v !== undefined) this.memSet(k, v);
+        if (v !== undefined) { this.memSet(k, v); IDB.touch('txt', k, r); }   // LRU thật: lần dùng cuối
       }
       out[i] = v;
     }));
@@ -59,6 +59,7 @@ const TextTr = (() => {
   let backoff = 0;
   let active = false;
   let peeking = false;
+  let queued = new Set(), wantFull = false, retryTimer = 0, retryPass = 0, failed = 0;   // failed: số nút chữ của lô lỗi chưa dịch lại được
   const blockCache = new WeakMap();
   const hiddenBy = new Map();         // phần tử cha đang ẩn/không có khung -> các node chữ chờ hiện (IntersectionObserver, không quét định kỳ)
   const hideCount = new WeakMap();
@@ -210,14 +211,22 @@ const TextTr = (() => {
     return items;
   }
 
-  /** Quét + dịch. roots: danh sách node cần xét (mặc định cả body). Gần khung nhìn trước, rồi cả trang. */
+  /** Quét + dịch. roots: danh sách node cần xét (mặc định cả body). Gần khung nhìn trước, rồi cả trang.
+   *  Mỗi lô kiểm `live()` (còn bật + cùng đời epoch) trước khi gửi và trước khi áp dụng: dừng / ẩn là dừng gửi ngay. */
   async function tick(roots) {
-    if (!active || peeking || running || Date.now() < backoff) return;
+    if (!active || peeking) return;
+    if (running) {            // đang chạy: ghi nhớ phần cần quét, chạy tiếp ngay khi xong (không mất DOM mới)
+      if (roots && queued.size < 300) for (const r of roots) queued.add(r); else wantFull = true;
+      return;
+    }
+    if (Date.now() < backoff) return;
     if (Ctl.autoStarted && Ctl.passwordVisible()) { Ctl.stop(false); return; }   // trang đăng nhập hiện ra sau khi đã tự dịch
     running = true;
     const my = epoch;
+    const live = () => active && my === epoch;
+    let ok = true;
     try {
-      for (let round = 0; round < 8 && active && my === epoch; round++) {
+      for (let round = 0; round < 8 && live(); round++) {
         const found = collect(roots || [document.body || document.documentElement], 500);
         if (!found.length) break;
         UI.setTitle('Đang dịch chữ trên trang…');
@@ -225,27 +234,41 @@ const TextTr = (() => {
         const flush = async () => {
           if (!batch.length) return;
           const cur = batch; batch = []; chars = 0;
+          if (!live()) return;
           for (const f of cur) attempted.add(f.node);
-          try {
-            await translateBatch(cur);
-          } catch (e) {
-            for (const f of cur) attempted.delete(f.node);
-            backoff = Date.now() + 12000;
-            Ctl.onError('Không dịch được chữ: ' + (e.message || e));
-            throw e;
+          let err = null;
+          for (let attempt = 0; attempt < 3 && live(); attempt++) {     // lỗi mạng / 429: thử lại 3 lần (chờ 1,5 s rồi 4 s)
+            try { await translateBatch(cur); err = null; break; } catch (e) { err = e; if (attempt < 2) await sleep(attempt === 0 ? 1500 : 4000); }
           }
-          if (active && my === epoch) apply(cur);
+          if (!live()) return;                                          // đã dừng giữa chừng: không báo lỗi, không áp dụng
+          if (err) {
+            for (const f of cur) attempted.delete(f.node);              // đánh dấu CHƯA dịch: lượt quét sau (bấm lại / DOM đổi / hẹn giờ) thử lại
+            failed += cur.length; ok = false;
+            backoff = Date.now() + 12000;
+            Ctl.onError('Không dịch được chữ: ' + (err.message || err));
+            if (retryPass < 3 && !retryTimer) { retryPass++; retryTimer = setTimeout(() => { retryTimer = 0; tick(null); }, 12500 + Math.random() * 2500); }
+            throw err;
+          }
+          apply(cur);
         };
         for (const f of found) {
+          if (!live()) break;
           if (batch.length >= 50 || chars + f.text.length > 4500) await flush();
+          if (!live()) break;
           batch.push(f); chars += f.text.length;
         }
-        await flush();
+        if (live()) await flush();
         if (roots) break;
-        if (round === 7 && !moreTimer) moreTimer = setTimeout(() => { moreTimer = 0; tick(null); }, 1200);   // trang dài: tiếp tục phần còn lại
+        if (round === 7 && live() && !moreTimer) moreTimer = setTimeout(() => { moreTimer = 0; tick(null); }, 1200);   // trang dài: tiếp tục phần còn lại
         await sleep(60);
       }
-    } catch (e) { /* đã báo */ } finally { running = false; Ctl.refresh(); }
+      if (ok && live() && !roots) { failed = 0; retryPass = 0; }
+    } catch (e) { /* đã báo */ } finally {
+      running = false;
+      if (active && my !== epoch) setTimeout(() => tick(null), 0);       // tắt rồi bật lại (Hoàn tác / bấm 2 lần) lúc lô còn chạy: quét lại toàn bộ
+      else if (active && (queued.size || wantFull)) { const r = wantFull ? null : [...queued]; queued = new Set(); wantFull = false; setTimeout(() => tick(r), 50); }
+      Ctl.refresh();
+    }
   }
 
   function onMutations(recs) {
@@ -267,7 +290,7 @@ const TextTr = (() => {
     if (!flushTimer && pend.size) flushTimer = setTimeout(() => {
       flushTimer = 0;
       const roots = [...pend]; pend = new Set();
-      tick(roots);
+      tick(failed > 0 ? null : roots);     // còn nút lỗi: quét cả trang để thử lại luôn
     }, 450);
   }
 
@@ -282,24 +305,27 @@ const TextTr = (() => {
     }
     fonts.clear();
     attempted = new WeakSet();
+    queued = new Set(); wantFull = false;
   }
 
   return {
     get active() { return active; },
     get count() { return entries.size; },
     get busy() { return running || pend.size > 0; },
+    get failed() { return failed; },
+    get peeking() { return peeking; },
     start() {
       if (active) return;
-      active = true; epoch++; backoff = 0;
+      active = true; epoch++; backoff = 0; peeking = false; failed = 0; retryPass = 0;
       mo = new MutationObserver(onMutations);
       mo.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true });
       if (typeof IntersectionObserver === 'function') io = new IntersectionObserver(onIntersect, { rootMargin: '300px 0px' });
       tick(null);
     },
     stop() {
-      active = false; epoch++;
+      active = false; epoch++; peeking = false; failed = 0;
       if (mo) mo.disconnect(); mo = null;
-      clearTimeout(flushTimer); flushTimer = 0; clearTimeout(moreTimer); moreTimer = 0; pend = new Set();
+      clearTimeout(flushTimer); flushTimer = 0; clearTimeout(moreTimer); moreTimer = 0; clearTimeout(retryTimer); retryTimer = 0; pend = new Set();
       if (io) io.disconnect(); io = null; hiddenBy.clear();
       restoreAll();
     },
@@ -308,6 +334,7 @@ const TextTr = (() => {
       for (const [node, e] of entries) {
         if (on) { if (node.data === e.translated) node.data = e.original; } else if (node.data === e.original) node.data = e.translated;
       }
+      if (!on && active) setTimeout(() => tick(null), 250);     // DOM đổi lúc đang xem bản gốc: dịch bù
     },
     tick,
     resetCache() { attempted = new WeakSet(); },
@@ -553,8 +580,11 @@ const Imgs = (() => {
     const hint = await IDB.get('img', 's:' + hash53(base));     // kích thước đã biết -> tra cache khỏi tải lại ảnh
     if (hint && hint.W) {
       const k = base + '|' + hint.W + 'x' + hint.H;
-      const hit = results.get(k) || await IDB.get('img', 'k:' + hash53(k));
+      let hit = results.get(k);
+      const fromDb = !hit;
+      if (!hit) hit = await IDB.get('img', 'k:' + hash53(k));
       if (hit && Array.isArray(hit.blocks)) {
+        if (fromDb) { IDB.touch('img', 'k:' + hash53(k), hit); IDB.touch('img', 's:' + hash53(base), hint); }   // LRU thật
         it.key = k; it.W = hit.W; it.H = hit.H; it.all = hit.blocks.map((b) => Object.assign({}, b)); it.status = 'done'; it.done = [[0, it.H]];
         resSet(k, hit);
         return;
@@ -573,6 +603,8 @@ const Imgs = (() => {
     return [Math.max(0, -r.top) * k, Math.min(r.height, window.innerHeight - r.top) * k];
   }
 
+  function releaseItem(it) { if (it.slicer) { try { it.slicer.close(); } catch (e) { /* bỏ qua */ } it.slicer = null; } it.blob = null; }
+
   /** Chỉ giữ MỘT bitmap đã giải mã (ảnh đang xử lý): ảnh khác dở dang nhả bitmap để không đầy RAM. */
   function releaseOthers(cur) {
     for (const o of items.values()) if (o !== cur && o.slicer) o.slicer.release();
@@ -580,10 +612,13 @@ const Imgs = (() => {
 
   async function step(it) {
     const my = epoch;
+    const stale = () => !active || my !== epoch;
+    const bail = () => { releaseItem(it); if (it.status === 'running') it.status = 'idle'; };     // đã dừng: nhả ảnh đã giải mã + blob
     it.status = 'running'; paint(it);
     try {
       releaseOthers(it);
       await ensureSource(it);
+      if (stale()) { bail(); return; }
       if (it.status === 'done') { render(it); return; }
       const scale = Math.min(1, OCR_MAX_W / it.W);
       const sliceH = Math.max(400, Math.round(IMG_SLICE / scale));
@@ -591,7 +626,7 @@ const Imgs = (() => {
       if (!plan.length) { await translateBlocks(it); finish(it); return; }
       const s = plan[0];
       const { rgba, w, h } = await it.slicer.slice(s.y, s.h, scale);
-      if (!active || my !== epoch) { it.status = 'idle'; paint(it); return; }
+      if (stale()) { bail(); return; }
       const forced = Settings.v.ocrLang;
       const auto = forced === 'auto';
       const t0 = Date.now();
@@ -599,7 +634,7 @@ const Imgs = (() => {
       it.ocrMs = (it.ocrMs || 0) + (Date.now() - t0);
       (it.sl = it.sl || []).push({ w, h, det: res.ms.det, rec: res.ms.rec, wall: Date.now() - t0, used: res.used, avg: res.avg });
       (it.langs = it.langs || []).push(res.used);
-      if (!active || my !== epoch) { it.status = 'idle'; paint(it); return; }
+      if (stale()) { bail(); return; }
       if (auto && res.blocks.length >= 2 && res.avg >= 0.8) lastOcr = res.used;
       const src = forced === 'ja' ? 'ja' : forced === 'zh' ? 'zh' : forced === 'ko' ? 'ko' : forced === 'en' ? 'en' : 'auto';
       const nb = res.blocks.map((b) => ({
@@ -609,11 +644,13 @@ const Imgs = (() => {
       TASSlices.mergeBlocks(it.all, nb);
       it.done.push([s.y, s.y + s.h]);
       await translateBlocks(it);
+      if (stale()) { bail(); return; }
       it.step++;
       it.fails = 0;
       const left = TASSlices.planWork(it.H, sliceH, Math.round(IMG_OVERLAP / scale), it.done, null);
       if (!left.length) finish(it); else { it.status = 'idle'; render(it); }
     } catch (e) {
+      if (stale()) { bail(); return; }                // lỗi do đã huỷ (dừng / ẩn): không tính là ảnh lỗi
       console.warn('[TAS] ảnh lỗi', it.src, e);
       it.fails = (it.fails || 0) + 1;
       it.status = 'error'; it.err = (e && e.message) || String(e);
@@ -692,7 +729,7 @@ const Imgs = (() => {
 
   // ------------------------------------------------------------ vẽ
   function ensureCont(it) {
-    if (it.cont) return;
+    if (it.cont || !active) return;
     ensureLayer();
     it.cont = h('div', { class: 'img', style: 'display:none' });
     it.badge = h('div', { class: 'bd' });
@@ -702,6 +739,7 @@ const Imgs = (() => {
   }
   function paint(it) {
     ensureCont(it);
+    if (!it.badge) return;
     const dead = it.status === 'error' && it.fails > 2;     // còn đang tự thử lại thì chưa hiện dấu đỏ
     const c = it.status === 'running' ? 'run' : dead ? 'err' : it.status === 'done' ? 'done' : '';
     it.badge.className = 'bd ' + c;
@@ -710,6 +748,7 @@ const Imgs = (() => {
   }
   function render(it) {
     ensureCont(it);
+    if (!it.cont) return;
     for (const b of it.boxes) b.div.remove();
     it.boxes = [];
     for (const b of it.all.filter(keepBlock)) {
@@ -794,7 +833,7 @@ const Imgs = (() => {
       window.addEventListener('scroll', this.onScroll, { passive: true });
       window.addEventListener('resize', schedPos);
       scan();
-      for (const it of items.values()) { ensureCont(it); if (io) io.observe(it.el); if (it.status === 'done' || it.all.length) render(it); }
+      for (const it of items.values()) { ensureCont(it); if (ro) ro.observe(it.el); if (io) io.observe(it.el); if (it.status === 'done' || it.all.length) render(it); }
       schedPos(); pump();
     },
     onScroll() { clearTimeout(posTimer); posTimer = setTimeout(() => { schedPos(); rescan(); }, 120); },
@@ -808,13 +847,17 @@ const Imgs = (() => {
       document.removeEventListener('load', rescan, true);
       window.removeEventListener('scroll', this.onScroll);
       window.removeEventListener('resize', schedPos);
-      for (const it of items.values()) { if (it.cont) it.cont.style.display = 'none'; if (it.status === 'running') it.status = 'idle'; }
-      if (layerHost) layerHost.style.display = 'none';
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      // nhả hết: ảnh đã giải mã, blob, lớp phủ khỏi DOM (kết quả đã đọc vẫn giữ trong it.all -> bật lại là vẽ lại ngay)
+      for (const it of items.values()) { if (it.status === 'running') it.status = 'idle'; releaseItem(it); it.cont = null; it.badge = null; it.boxes = []; it.lw = -1; }
+      if (layerHost) layerHost.remove();
+      layerHost = layerRoot = layerWrap = styleEl = null;
     },
     resume() { if (layerHost) layerHost.style.display = ''; },
+    get hasLayer() { return !!layerHost && layerHost.isConnected; },
     peek(on) { if (layerWrap) layerWrap.classList.toggle('hide', on); },
     setOpacity(v) { if (layerWrap) layerWrap.style.setProperty('--op', String(v)); },
-    sweep() { return Promise.all([IDB.sweep('img', 3000, 200 * 1024 * 1024), IDB.sweep('txt', 20000, 40 * 1024 * 1024)]); },
+    sweep() { return Promise.all([IDB.sweep('img', 3000, 200 * 1024 * 1024), IDB.sweep('txt', 20000, 40 * 1024 * 1024), IDB.sweepVersions()]); },
     reset() {   // đổi cài đặt dịch: bỏ kết quả cũ
       for (const it of [...items.values()]) dropItem(it);
       items.clear(); results.clear(); lastOcr = '';
@@ -833,7 +876,7 @@ function registerMenu(label, fn) {
 }
 
 const Ctl = (() => {
-  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false, dismissed = false, wasOn = false, wasImgs = false, autoStarted = false;
+  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false, dismissed = false, wasOn = false, wasImgs = false, wasAuto = false, autoStarted = false;
   const SITE = location.hostname;
   const OFF_KEY = 'tas:off:' + SITE;
 
@@ -880,8 +923,10 @@ const Ctl = (() => {
     const working = TextTr.busy || (imagesOn && (c.run + c.queued > 0));
     const label = imagesOn && c.total ? `${c.done}/${c.total}` : '';
     const errNote = c.err ? ` (${c.err} ảnh lỗi — bấm dấu đỏ để thử lại)` : '';
-    UI.setState(Date.now() - errAt < 4000 ? 'error' : working ? 'working' : 'translated', Date.now() - errAt < 4000 ? '!' : label);
-    UI.setTitle(imagesOn ? `Dịch web: ${c.done}/${c.total} ảnh${errNote}. Bấm để tắt.` : 'Đã dịch chữ trang. Bấm để tắt.');
+    const textErr = TextTr.failed > 0;                          // còn chữ chưa dịch được (lỗi mạng...): chấm đỏ tới khi dịch bù xong
+    const showErr = textErr || Date.now() - errAt < 4000;
+    UI.setState(showErr ? 'error' : working ? 'working' : 'translated', showErr ? '!' : label);
+    UI.setTitle(textErr ? `Còn ${TextTr.failed} đoạn chữ chưa dịch được — sẽ tự thử lại; tắt rồi bật nút để thử ngay.` : imagesOn ? `Dịch web: ${c.done}/${c.total} ảnh${errNote}. Bấm để tắt.` : 'Đã dịch chữ trang. Bấm để tắt.');
     UI.setInfo({ mode: Ocr.mode === 'worker' ? 'Web Worker' : Ocr.mode === 'main' ? 'luồng chính' : '', engine: Settings.v.engine });
   }
 
@@ -897,14 +942,15 @@ const Ctl = (() => {
   }
   function startImages() {
     imagesOn = true;
-    Ocr.setStatus((m) => { if (m) UI.toast(m, 0); else UI.toast('', 1); });
+    Ocr.setStatus((m) => UI.status(m));      // khe riêng: không đè thông báo / nút Hoàn tác
     Imgs.resume(); Imgs.start();
     refresh();
   }
-  function stop(byUser) {
+  /** hard: ẩn nút (dismiss) -> dừng luôn worker OCR (dựng lại khi cần). Dừng thường chỉ huỷ việc đang tải / chờ. */
+  function stop(byUser, hard) {
     if (!active) return;
     active = false; imagesOn = false;
-    TextTr.stop(); Imgs.stop();
+    TextTr.stop(); Imgs.stop(); Ocr.abort(!!hard); UI.status('');
     autoStarted = false;
     if (byUser) { userOff = true; try { sessionStorage.setItem(OFF_KEY, '1'); } catch (e) { /* bỏ qua */ } }
     UI.toast('', 1);
@@ -927,10 +973,10 @@ const Ctl = (() => {
   /** Kéo nút vào ⓧ: tắt dịch (trả y hệt), ẩn nút + bánh răng, dừng tự dịch tới khi tải lại / Hoàn tác / menu. */
   function dismiss() {
     if (dismissed) return;
-    wasOn = active; wasImgs = imagesOn;
-    if (active) stop(false);              // false: không ghi cờ "người dùng tắt" vào sessionStorage — tải lại là có nút lại
+    wasOn = active; wasImgs = imagesOn; wasAuto = autoStarted;
+    if (active) stop(false, true);              // false: không ghi cờ "người dùng tắt" vào sessionStorage — tải lại là có nút lại
     dismissed = true; userOff = true;
-    UI.closeSheet(); UI.setHidden(true);
+    UI.closeSheet(); UI.setHidden(true); UI.status('');
     UI.toastAction('Đã ẩn nút dịch — tải lại trang để hiện lại', 'Hoàn tác', () => reshow(true), 3000);
   }
   function reshow(retranslate) {
@@ -938,8 +984,8 @@ const Ctl = (() => {
     dismissed = false; userOff = false;
     try { sessionStorage.removeItem(OFF_KEY); } catch (e) { /* bỏ qua */ }
     UI.toast('', 1); UI.setHidden(false);
-    if (retranslate && wasOn) start({ images: wasImgs });
-    wasOn = false;
+    if (retranslate && wasOn) start({ images: wasImgs, auto: wasAuto });
+    wasOn = false; wasAuto = false;
     refresh();
     return true;
   }
@@ -967,7 +1013,7 @@ const Ctl = (() => {
     Settings.onChange((s, prev) => {
       if (dismissed) return;
       if (s.target !== prev.target || s.engine !== prev.engine || s.glossary !== prev.glossary || s.ocrLang !== prev.ocrLang) {
-        if (active) { const im = imagesOn; stop(false); Imgs.reset(); start({ images: im }); }
+        if (active) { const im = imagesOn, au = autoStarted; stop(false); Imgs.reset(); start({ images: im, auto: au }); }
       }
       if (s.webTranslate && !prev.webTranslate) autoDecide(0);
       if (s.opacity !== prev.opacity) Imgs.setOpacity(s.opacity);
@@ -991,7 +1037,7 @@ const Ctl = (() => {
 if (typeof window !== 'undefined') {
   /*TEST*/
   // Chỉ có trong bản test (build.mjs --test): lộ trạng thái cho harness. Bản phát hành bị cắt khối này.
-  if (window.__TAS_HARNESS__) window.__TAS_HARNESS__.api = { Ctl, Imgs, TextTr, Settings, Ocr, Tr, UI, IDB, TASSlices, TCache };
+  if (window.__TAS_HARNESS__) window.__TAS_HARNESS__.api = { Ctl, Imgs, TextTr, Settings, Ocr, Tr, UI, IDB, TASSlices, TCache, Core: { loadData, cachedGet, sha256Hex, gmHttp } };
   /*/TEST*/
   const go = () => Ctl.init().catch((e) => console.error('[TAS] init', e));
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go, { once: true }); else go();

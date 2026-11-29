@@ -306,14 +306,14 @@ def test_auto_names_passed_only_when_supported(client, monkeypatch):
 
 def test_novel_translate_has_engine_and_flags(client, monkeypatch):
     async def fake_fetch(url):
-        return novel.Chapter(url=url, title="第一章", paragraphs=["林动笑了", "萧炎"], next_url=None,
+        return novel.Chapter(url=url, title="第一章", paragraphs=["林动来了", "萧炎"], next_url=None,
                              prev_url=None, lang_guess="zh-CN", site="generic")
 
     monkeypatch.setattr(novel, "fetch_chapter", fake_fetch)
     r = client.post("/api/novel/translate", json={"url": "https://x.example/1", "source": "zh-CN"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["title_translation"] == "VI<第一章>" and body["translations"] == ["VI<林动笑了>", "VI<萧炎>"]
+    assert body["title_translation"] == "VI<第一章>" and body["translations"] == ["VI<林动来了>", "VI<萧炎>"]
     assert body["engine"] == "google" and isinstance(body["flags"], list)
 
 

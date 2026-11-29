@@ -184,6 +184,12 @@ function createTranslator(env) {
     return dataCache[name];
   }
 
+  async function dataText(name) {   // file văn bản (data/zh_words.txt ~430 KB): tải 1 lần, cache IndexedDB của trang
+    const k = 'text:' + name;
+    if (!(k in dataCache)) dataCache[k] = (env.loadText ? env.loadText(name) : Promise.resolve('')).catch(() => '');
+    return dataCache[k];
+  }
+
   // ------------------------------------------------------------ Hán-Việt
   const TONES = '̣̀́̉̃';
   function oldStyle(syl) {
@@ -311,72 +317,119 @@ function createTranslator(env) {
     return out.join('');
   }
 
-  // ------------------------------------------------------------ tự nhận tên riêng (zh)
+  // ------------------------------------------------------------ tự nhận tên riêng (zh) — port app/translator.detect_names
   const NAME_CTX = new Set([...'说道笑看问的和与对把被']);
   const NAME_CTX_ALL = new Set([...NAME_CTX, ...'：，。！？']);
-  const SUFFIXES = ['学院', '宗', '门', '派', '谷', '峰', '山', '城', '殿', '阁', '宫', '楼', '崖', '台', '府', '岛', '国'];
+  const SUFFIXES = ['学院', '宗', '门', '派', '谷', '峰', '山', '城', '殿', '阁', '宫', '楼', '崖', '台', '府', '岛', '国', '镇', '村', '寺', '庙', '堂', '洞', '诀', '丹', '功'];
+  const SFX_CHARS = SUFFIXES.join('');
+  const SFX_LONG = new Set(['诀', '丹', '功']);   // hậu tố dễ trùng từ thường: cần >= 3 chữ đứng trước
   const FUNC_FIRST = new Set([...'的了在是入进去到从被把和与对也都就还又']);
+  const WEAK_GIVEN = new Set([...'经自是不的了在有也都就还又和与对把被说道笑看问为之而以其此这那他她它你我着过吗呢吧啊么什者上下中里内外前后']);
+  const PRON = new Set([...'他她它你我']);
+  const TERM_END = new Set([...'级阶尊境层重界']);   // 王级 / 武尊 / 筑基境: thuật ngữ, để preset xử lý
+  const TITLES = ['大哥', '管事', '大叔', '大爷', '哥哥', '姐姐', '弟弟', '妹妹', '师兄', '师姐', '师弟', '师妹', '师父', '师尊', '长老', '公子', '小姐', '少爷', '掌门', '宗主', '将军',
+    '大人', '姑娘', '道友', '前辈', '先生', '老师', '夫人', '老板', '总裁', '队长', '同学', '医生'];
+  const PREFIX_NICK = { 小: 'Tiểu', 老: 'lão', 阿: 'A' };
+  const countOcc = (text, sub) => (sub ? text.split(sub).length - 1 : 0);
+  let wordsSet = null;
+  async function zhWords() {
+    if (!wordsSet) wordsSet = new Set(String((await dataText('zh_words.txt')) || '').split(/\s+/).filter(Boolean));
+    return wordsSet;
+  }
 
   async function detectNames(text, userKeys) {
     const sn = await data('zh_surnames.json');
     const stop = new Set((await data('zh_name_stoplist.json')) || []);
     if (!sn) return {};
+    const words = await zhWords();
     const single = new Set(sn.single || []), dbl = new Set(sn.double || []);
-    const total = {}, ctx = {};
-    const found = new Set();
+    const total = new Map(), strong = new Map(), voc = new Set();
+    const inc = (m, k) => m.set(k, (m.get(k) || 0) + 1);
     const runs = [];
     HAN_RUN.lastIndex = 0;
     let m;
-    while ((m = HAN_RUN.exec(text))) runs.push([m[0], m.index + m[0].length]);
-    for (const [run, end] of runs) {
+    while ((m = HAN_RUN.exec(text))) runs.push([m[0], m.index, m.index + m[0].length]);
+    for (const [run, start, end] of runs) {
       const n = run.length;
+      const before = start > 0 ? text[start - 1] : '';
       for (let i = 0; i < n; i++) {
         const sl = dbl.has(run.slice(i, i + 2)) ? 2 : (single.has(run[i]) ? 1 : 0);
         if (!sl) continue;
+        if (i > 0 && words.has(run[i - 1] + run[i])) continue;   // họ dính chữ trước thành từ: 非常高 -> 常高
+        const prev2 = run.slice(Math.max(0, i - 2), i);
         for (const g of [1, 2]) {
           const j = i + sl + g;
           if (j > n) break;
-          const cand = run.slice(i, j);
+          const cand = run.slice(i, j), given = cand.slice(sl);
           if (NAME_CTX.has(cand[cand.length - 1]) || stop.has(cand) || (cand.length === 3 && stop.has(cand.slice(0, 2)))) continue;
-          total[cand] = (total[cand] || 0) + 1;
-          const nxt = j < n ? run[j] : (end < text.length ? text[end] : '');
-          if (nxt && NAME_CTX_ALL.has(nxt)) ctx[cand] = (ctx[cand] || 0) + 1;
+          if ([...given].some((c) => WEAK_GIVEN.has(c) || TERM_END.has(c)) || (cand.length === 2 && words.has(cand))) continue;
+          if (TITLES.some((t) => cand.endsWith(t))) continue;
+          const inside = j < n;
+          const nxt = inside ? run[j] : (end < text.length ? text[end] : '');
+          if (inside && words.has(cand[cand.length - 1] + nxt)) continue;   // 陆沉 + 默 -> 沉默
+          inc(total, cand);
+          const nxt2 = run.slice(j, j + 2);
+          if ((nxt && NAME_CTX_ALL.has(nxt)) || i === 0 || TITLES.includes(prev2) || TITLES.includes(nxt2)) inc(strong, cand);
+          if (i === 0 && '“「『"'.includes(before) && !inside && '，：,'.includes(nxt)) voc.add(cand);   // “林动，你终于来了”
         }
       }
     }
-    for (const [cand, t] of Object.entries(total)) if (t >= 3 || (ctx[cand] || 0) >= 2) found.add(cand);
-    for (const cand of [...found].sort((a, b) => b.length - a.length)) {
+    const found = new Set();
+    for (const [cand, t] of total) {
+      if (t >= 2 || voc.has(cand)) {
+        if (cand.length === 3 && words.has(cand.slice(1)) && !voc.has(cand) && (strong.get(cand) || 0) < 2 && t < 3) continue;   // 天明: chỉ nhận khi >= 3 lần
+        found.add(cand);
+      }
+    }
+    for (const cand of [...found].sort((a, b) => b.length - a.length)) {   // 萧炎 vs 萧炎儿
       for (const other of [...found]) {
-        if (other !== cand && other.length < cand.length && cand.startsWith(other) && total[cand] >= 0.8 * total[other]) found.delete(other);
+        if (other !== cand && other.length < cand.length && cand.startsWith(other) && total.get(cand) >= 0.8 * total.get(other)) found.delete(other);
+      }
+    }
+    for (const cand of [...found]) {   // tên không họ: 莫轻舞 -> 轻舞 khi 2 chữ cuối xuất hiện riêng >= 2 lần
+      if (cand.length === 3 && single.has(cand[0]) && !dbl.has(cand.slice(0, 2))) {
+        const g2 = cand.slice(1);
+        if (!stop.has(g2) && !words.has(g2) && !WEAK_GIVEN.has(g2[0]) && countOcc(text, g2) - countOcc(text, cand) >= 2) found.add(g2);
       }
     }
     for (const mm of text.matchAll(new RegExp('《([' + HAN_CLS + ']{2,10})》', 'g'))) if (!stop.has(mm[1])) found.add(mm[1]);
-    const sfx = {};
+    for (const mm of text.matchAll(new RegExp('([小老阿])([' + HAN_CLS + '])([' + HAN_CLS + ']?)', 'g'))) {   // 小 / 老 / 阿 + họ (+ 1 chữ): >= 2 lần
+      const [, pre, sname, gv] = mm;
+      if (!single.has(sname)) continue;
+      for (const nm of [gv ? sname + gv : sname, sname]) {
+        const key = pre + nm;
+        if (countOcc(text, key) >= 2 && !stop.has(key) && !words.has(key) && !WEAK_GIVEN.has(nm[nm.length - 1])) { found.add(key); break; }
+      }
+    }
+    const sfx = new Map();   // địa danh / môn phái: 2–4 chữ + hậu tố, >= 2 lần
     for (const [run] of runs) {
-      for (const s of SUFFIXES) {
-        let st = run.indexOf(s);
+      for (const sf of SUFFIXES) {
+        let st = run.indexOf(sf);
         while (st !== -1) {
           for (const k of [2, 3, 4]) {
             if (st - k < 0) break;
-            const pre = run.slice(st - k, st);
-            const key = pre + s;
-            if (FUNC_FIRST.has(pre[0]) || [...pre].some((c) => NAME_CTX.has(c)) || stop.has(key)) continue;
-            sfx[key] = (sfx[key] || 0) + 1;
+            const pre = run.slice(st - k, st), key = pre + sf;
+            if (FUNC_FIRST.has(pre[0]) || [...pre].some((c) => NAME_CTX.has(c) || PRON.has(c)) || stop.has(key)) continue;
+            if (SFX_LONG.has(sf) && k < 3) continue;
+            inc(sfx, key);
           }
-          st = run.indexOf(s, st + 1);
+          st = run.indexOf(sf, st + 1);
         }
       }
     }
-    const good = {};
-    for (const [k, c] of Object.entries(sfx)) if (c >= 2) good[k] = c;
-    for (const [k, c] of Object.entries(good)) {
-      if (!Object.keys(good).some((o) => o !== k && o.endsWith(k) && good[o] >= 0.8 * c)) found.add(k);
+    const good = new Map([...sfx].filter(([, c]) => c >= 2));
+    for (const [k, c] of good) {   // trong các chuỗi cùng đuôi, giữ bản dài nhất còn đủ số lần
+      if (![...good].some(([o, oc]) => o !== k && o.endsWith(k) && oc >= 0.8 * c)) found.add(k);
+    }
+    for (const k of [...found]) {
+      if ([...found].some((o) => o !== k && o.length > k.length && o.endsWith(k) && SFX_CHARS.includes(o[o.length - 1]))) found.delete(k);
     }
     await loadHanViet();
     const out = {};
     for (const cand of [...found].sort()) {
       if (userKeys && userKeys.has(cand)) continue;
-      const v = toHanViet(cand);
+      let v;
+      if (PREFIX_NICK[cand[0]] && cand.length <= 3) { const h = toHanViet(cand.slice(1)); v = h ? PREFIX_NICK[cand[0]] + ' ' + h : h; } else v = toHanViet(cand);
       if (v && !new RegExp('[' + HAN_CLS + ']').test(v)) out[cand] = v;
     }
     return out;
@@ -384,29 +437,58 @@ function createTranslator(env) {
 
   // ------------------------------------------------------------ glossary (mã giữ chỗ)
   const KO_SUFFIX = '에게서|에게|에서|한테|으로|부터|까지|처럼|보다|이다|입니다|은|는|이|가|을|를|도|의|아|야|께|와|과|랑|만|로|에|씨|님|군|양';
-  const LATIN_CH = /[A-Za-zÀ-ɏḀ-ỿ0-9]/;
-  const HANGUL_CH = /[가-힣ᄀ-ᇿ]/;
+  const LATIN_C = 'A-Za-z0-9À-ɏḀ-ỿ';
+  const HANGUL_C = '가-힯';
+  const LATIN_START = new RegExp('[' + LATIN_C + ']');
+  const HANGUL_START = new RegExp('[' + HANGUL_C + ']');
   const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const TOKEN_FORMS = [['Z', 'X', 'Z'], ['Q', 'J', 'Q'], ['X', 'Q', 'X'], ['V', 'K', 'V'], ['J', 'Z', 'J'], ['K', 'Q', 'K']];
   const tokenRe = (f) => new RegExp(`(^|[^A-Za-z])${f[0]}\\s?${f[1]}\\s?(\\d+)\\s?${f[2]}(?![A-Za-z])`, 'gi');
+  const KATA = 'ァ-ヺーヽヾ';
+  const KATA_SFX = new RegExp('^[' + KATA + ']{1,4}$');
+  const LEFT_BLOCK = KATA + HAN_CLS;
+  const isLatinKey = (k) => LATIN_START.test(k[0]) || LATIN_START.test(k[k.length - 1]);
 
-  function boundaryOk(key, str, off) {
-    const first = key[0], last = key[key.length - 1];
-    if (/[A-Za-zÀ-ɏḀ-ỿ]/.test(first) && off > 0 && LATIN_CH.test(str[off - 1])) return false;
-    if (HANGUL_CH.test(first) && off > 0 && HANGUL_CH.test(str[off - 1])) return false;
-    const after = str.slice(off + key.length);
-    if (/[A-Za-zÀ-ɏḀ-ỿ]/.test(last) && after && LATIN_CH.test(after[0])) return false;
-    if (HANGUL_CH.test(last)) return new RegExp('^(?:' + KO_SUFFIX + ')?(?![가-힣ᄀ-ᇿ])').test(after);
-    return true;
+  /** Đơn vị lặp nhỏ nhất của khoá katakana: "ゴゴゴ" -> ["ゴ", 3], "ドン" -> ["ドン", 1]. */
+  function kataUnit(key) {
+    const n = key.length;
+    for (let p = 1; p <= n; p++) if (n % p === 0 && key === key.slice(0, p).repeat(n / p)) return [key.slice(0, p), n / p];
+    return [key, 1];
+  }
+  /** Khoá Latin: ranh giới từ ("Lin" không khớp "Linda"); Hán: chuỗi con; Hangul: theo từ (+ trợ từ); katakana <= 4 ký tự (tượng thanh):
+   *  trước không phải katakana / Hán (床ドン), sau không phải katakana, nuốt cả đoạn lặp (ゴゴゴゴ, ドンドン). */
+  function keyRegex(key) {
+    if (KATA_SFX.test(key)) { const [u, k] = kataUnit(key); return `(?<![${LEFT_BLOCK}])(?:${reEsc(u)}){${k},}(?![${KATA}])`; }
+    let rx = reEsc(key);
+    if (LATIN_START.test(key[0])) rx = `(?<![${LATIN_C}])` + rx;
+    else if (HANGUL_START.test(key[0])) rx = `(?<![${HANGUL_C}])` + rx;
+    const last = key[key.length - 1];
+    if (LATIN_START.test(last)) rx += `(?![${LATIN_C}])`;
+    else if (HANGUL_START.test(last)) rx += `(?=(?:${KO_SUFFIX})?(?![${HANGUL_C}]))`;
+    return rx;
+  }
+  /** Tra khoá gốc cho đoạn khớp (đoạn lặp ゴゴゴゴ -> khoá ゴゴゴ). */
+  function gCanon(g, t) {
+    if (Object.prototype.hasOwnProperty.call(g.entries, t)) return t;
+    for (const [unit, k, key] of g.rep) {
+      const n = t.length / unit.length;
+      if (Number.isInteger(n) && n >= k && t === unit.repeat(n)) return key;
+    }
+    return undefined;
   }
 
   function makeGlossary(entries, sourceText) {
     const keys = Object.keys(entries).filter((k) => k.trim() && String(entries[k]).trim()).sort((a, b) => b.length - a.length);
-    const g = { keys, entries };
+    const ent = {};
+    for (const k of keys) ent[k] = String(entries[k]).trim();
+    const g = { keys, entries: ent };
     if (!keys.length) return g;
     g.index = {};
     keys.forEach((k, i) => { g.index[k] = i; });
-    g.rx = new RegExp(keys.map(reEsc).join('|'), 'g');
+    g.rep = keys.filter((k) => KATA_SFX.test(k)).map((k) => [...kataUnit(k), k]);
+    g.rx = new RegExp(keys.map(keyRegex).join('|'), 'g');
+    const k2 = keys.filter((k) => !isLatinKey(k));
+    g.rx2 = k2.length ? new RegExp(k2.map(keyRegex).join('|'), 'g') : null;   // lượt 2 trên bản dịch: không áp khoá Latin lên chữ Việt
     g.form = TOKEN_FORMS[0];
     for (const f of TOKEN_FORMS) { if (!tokenRe(f).test(sourceText || '')) { g.form = f; break; } }
     g.tokRe = tokenRe(g.form);
@@ -415,7 +497,7 @@ function createTranslator(env) {
   }
   function gProtect(g, text) {
     if (!g.rx) return text;
-    return text.replace(g.rx, (m, off, str) => (boundaryOk(m, str, off) ? g.tok(g.index[m]) : m));
+    return text.replace(g.rx, (m) => { const k = gCanon(g, m); return k === undefined ? m : g.tok(g.index[k]); });
   }
   function gRestore(g, text, mark) {
     if (!g.rx) return text;
@@ -433,11 +515,8 @@ function createTranslator(env) {
       .replace(new RegExp(`([A-Za-zÀ-ɏḀ-ỿ])(${tok})`, 'gi'), '$1 $2');
   }
   function gSecondPass(g, text, mark) {   // khoá không phải chữ Latin còn sót trong bản dịch
-    if (!g.rx) return text;
-    const ks = g.keys.filter((k) => !/[A-Za-zÀ-ɏḀ-ỿ]/.test(k[0]) && !/[A-Za-zÀ-ɏḀ-ỿ]/.test(k[k.length - 1]));
-    if (!ks.length) return text;
-    const rx = new RegExp(ks.map(reEsc).join('|'), 'g');
-    return text.replace(rx, (m, off, str) => (boundaryOk(m, str, off) ? (mark ? GLOSS_MARK : '') + g.entries[m] : m));
+    if (!g.rx2) return text;
+    return text.replace(g.rx2, (m) => { const k = gCanon(g, m); return k === undefined ? m : (mark ? GLOSS_MARK : '') + g.entries[k]; });
   }
   function gTokens(g, text) {
     const s = new Set();
@@ -471,43 +550,105 @@ function createTranslator(env) {
     }
     return out.join('');
   }
-  function dropDoubledClosers(text) {
-    if (!text.includes('”')) return text;
-    const out = []; let depth = 0;
-    for (const ch of text) {
-      if (ch === '“') depth++;
-      else if (ch === '”') {
-        if (depth === 0 && out.length && '”.!?…,;:'.includes(out[out.length - 1])) continue;
-        depth = Math.max(0, depth - 1);
+  const SENT_END_PUNCT = '.!?…,;:';
+  /** Số cặp ngoặc kép của dòng nguồn (「 『 “ mở + nửa số " thẳng); null khi không biết nguồn. */
+  function countSrcPairs(src) {
+    if (!src) return null;
+    return (src.match(/[「『“]/g) || []).length + Math.floor(((src.split('"').length - 1) + 1) / 2);
+  }
+  const isSp = (c) => c !== undefined && /^\s+$/.test(c);
+  /** Cân bằng “ ” trên một dòng (port app/translator._balance_quotes): bỏ ” thừa, sửa ” đóng sớm theo số cặp của nguồn,
+   *  bỏ “ lồng, thêm ” cuối dòng khi mở mà không đóng. */
+  function balanceQuotes(text, srcPairs) {
+    if (!text.includes('“') && !text.includes('”')) return text;
+    const chars = [...text];
+    const out = chars.slice();
+    let excess = chars.filter((c) => c === '“').length - chars.filter((c) => c === '”').length;
+    let depth = 0, lastClose = -1, lastOpen0 = -1, closedSinceOpen = true;
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (ch === '“') {
+        if (depth >= 1 && !closedSinceOpen && excess > 0) { out[i] = ''; excess--; continue; }
+        if (depth === 0) lastOpen0 = i;
+        depth++; closedSinceOpen = false;
+      } else if (ch === '”') {
+        closedSinceOpen = true;
+        if (depth > 0) { depth--; if (depth === 0) lastClose = i; continue; }
+        let j = i - 1;
+        while (j >= 0 && (out[j] === '' || isSp(out[j]))) j--;
+        const prev = j >= 0 ? out[j] : '';
+        const gap = lastClose >= 0 ? chars.slice(lastClose + 1, i).join('') : '';
+        const hasWords = /[\p{L}\p{N}]/u.test(gap);
+        if (prev === '”' || (lastClose >= 0 && !hasWords) || (lastClose < 0 && i === 0)) { out[i] = ''; continue; }
+        if (lastClose >= 0) {
+          const inner = chars.slice(lastOpen0 + 1, lastClose).join('').trimEnd();
+          const early = srcPairs !== null && srcPairs !== undefined ? srcPairs === 1 : (!!inner && SENT_END_PUNCT.includes(inner[inner.length - 1]));
+          if (early) { out[lastClose] = ''; lastClose = -1; }   // xoá ” đóng sớm, giữ ” hiện tại
+          else if (srcPairs !== null && srcPairs !== undefined && srcPairs >= 2) {
+            // nguồn nhiều cặp: ” này là thật, mất “ mở -> mở lại ở câu cuối của đoạn nằm ngoài ngoặc
+            const ends = [...gap.matchAll(/[.!?…]\s+/g)].map((mm) => mm.index + mm[0].length);
+            let pos = lastClose + 1 + (ends.length ? ends[ends.length - 1] : 0);
+            while (pos < i && (out[pos] === '' || isSp(out[pos]))) pos++;
+            out[pos] = '“' + out[pos];
+          } else out[i] = '';   // “đi” rồi.” -> bỏ ” thừa
+          continue;
+        }
+        let k = 0;   // chưa có cặp nào: thêm “ ở đầu câu
+        while (k < out.length && (out[k] === '' || isSp(out[k]) || '([{'.includes(out[k]))) k++;
+        if (k < i) out[k] = '“' + out[k];
       }
-      out.push(ch);
     }
-    return out.join('');
+    let res = out.join('');
+    if (depth > 0) {
+      const stripped = res.trimEnd();
+      res = /['’]$/.test(stripped) ? stripped.slice(0, -1) + '”' : stripped + '”' + res.slice(stripped.length);
+    }
+    return res;
+  }
+  const SQ_OPEN_CTX = new Set([...' \t\u00a0([{“‘«—–-:/"', GLOSS_MARK]);
+  /** '…' thẳng (Microsoft cho 《》 / 『』 lồng) -> ‘…’; dấu nháy giữa từ (Wan'er) giữ nguyên; ' lẻ giữ nguyên. */
+  function singleQuotes(text) {
+    if (!text.includes("'")) return text;
+    const chars = [...text];
+    const opens = [];
+    const alnum = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
+    for (let i = 0; i < chars.length; i++) {
+      if (chars[i] !== "'") continue;
+      const prev = i > 0 ? chars[i - 1] : '', nxt = i + 1 < chars.length ? chars[i + 1] : '';
+      if ((prev === '' || SQ_OPEN_CTX.has(prev)) && nxt && !/\s/.test(nxt)) opens.push(i);
+      else if (opens.length && !(alnum(prev) && alnum(nxt))) { chars[opens.pop()] = '‘'; chars[i] = '’'; }
+    }
+    return chars.join('');
   }
   const capWord = (w) => (!/\p{Ll}/u.test(w[0]) || /\p{Lu}/u.test(w.slice(1)) ? w : w[0].toUpperCase() + w.slice(1));
 
-  function postprocess(text, target, source) {
+  function postprocess(text, target, source, srcLine) {
     if (target === 'zh' || target === 'zh-CN' || target === 'zh-TW' || target === 'ja' || target === 'ko') return text.split(GLOSS_MARK).join('').trim();
     if (target === 'vi') {
       text = text.replace(/[「『]/g, '“').replace(/[」』]/g, '”').replace(/``|‘‘|„/g, '“').replace(/''|’’/g, '”');
-      text = dropDoubledClosers(straightQuotes(text));
-      text = text.replace(/…{2,}/g, '…').replace(/\.{3,}/g, '…').replace(/[.。]\s*…/g, '…');
+      text = straightQuotes(text);
       text = text.replace(FW_RE, (m) => FW[m]);
-      text = text.replace(/[ \t ]+([,.!?;:…%)\]}”’])/g, '$1').replace(/([(\[{“‘])[ \t ]+/g, '$1');
-      text = dropDoubledClosers(text);   // engine hay tra `."` + khoang trang + `”`: bo khoang trang xong moi thay ” thua
-      text = text.replace(new RegExp(`(${W})([,;!?])(?=${W})`, 'gu'), '$1$2 ');
-      text = text.replace(/([^\s“‘(\[])…(?=[\p{L}])/gu, '$1… ');
-      text = text.replace(/(”)(?=[\p{L}\p{M}])/gu, '$1 ').replace(new RegExp(`(${W})(“)`, 'gu'), '$1 $2').replace(/”“/g, '” “');
+      text = text.replace(/[ \t\u00a0]+([,.!?;:…%)\]}”’])/g, '$1').replace(/([(\[{“‘])[ \t\u00a0]+/g, '$1');
+      text = balanceQuotes(text, countSrcPairs(srcLine));
+      text = singleQuotes(text);
+      text = text.replace(/…{2,}/g, '…').replace(/\.{3,}/g, '…').replace(/[.。]\s*…/g, '…');
+      text = text.replace(new RegExp(`(?<=${W})([,;!?])(?=${W})`, 'gu'), '$1 ');
+      text = text.replace(/(?<=[^\s“‘(\[])…(?=[\p{L}\p{M}])/gu, '… ');
+      text = text.replace(/(”)(?=[\p{L}\p{M}])/gu, '$1 ').replace(new RegExp(`(?<=${W})(“)`, 'gu'), ' $1').replace(/”“/g, '” “');
       if (text.includes(GLOSS_MARK)) {
         text = text.replace(new RegExp('(^\\s*|[.!?…]["”’)]?\\s+|[“‘(]\\s*)' + GLOSS_MARK + '([\\p{L}\\p{M}\\p{N}_]+)', 'gu'), (m, a, w) => a + capWord(w));
       }
-      if (source === 'ja') text = text.replace(/\b([A-ZÀ-Ỹ][\p{L}]*) (san|kun|chan|sama|senpai|sensei|dono)\b/gu, '$1-$2');
-      else if (source === 'ko') {
+    }
+    text = text.split(GLOSS_MARK).join('');
+    if (target === 'vi') {   // kính ngữ SAU khi bỏ dấu glossary ("Hayato <mark>senpai" -> "Hayato-senpai", như app/translator.py)
+      const bs = String(source || '').slice(0, 2).toLowerCase();
+      if (bs === 'ja') text = text.replace(/\b([A-ZÀ-Ỹ][\p{L}]*) (san|kun|chan|sama|senpai|sensei|dono)\b/gu, '$1-$2');
+      else if (bs === 'ko') {
         text = text.replace(/\b([A-ZÀ-Ỹ][\p{L}]*(?:-[\p{L}]+)*) (ssi|nim)\b/gu, (m, a, b) => a + '-' + b.toLowerCase());
         text = text.replace(/\b(hyung|noona|unnie|oppa|sunbae|hoobae) nim\b/g, '$1-nim');
       }
     }
-    text = text.split(GLOSS_MARK).join('').replace(/[ \t ]{2,}/g, ' ').trim();
+    text = text.replace(/[ \t\u00a0]{2,}/g, ' ').trim();
     if (target === 'vi') {
       const m = text.match(/^(["“‘'«-]*\s*)([\p{L}\p{N}_]+)/u);
       if (m) { const w = m[2]; if (/\p{Ll}/u.test(w[0]) && !/\p{Lu}/u.test(w.slice(1))) text = text.slice(0, m[1].length) + w[0].toUpperCase() + text.slice(m[1].length + 1); }
@@ -521,6 +662,25 @@ function createTranslator(env) {
     const m = text.match(/^(["“‘(«\s]*)([\p{L}\p{M}]+)/u);
     if (m && /\p{Lu}/u.test(m[2][0]) && LEAD_LOWER.has(m[2].toLowerCase())) return m[1] + m[2][0].toLowerCase() + m[2].slice(1) + text.slice(m[0].length);
     return text;
+  }
+
+  const VOC_CLOSE = '"”’」』)）]】》';
+  const VOCATIVE_RE = new RegExp('^([\\"“‘「『(（\\[【《]*)([^\\s,、，]{1,12}(?:\\s[^\\s,、，]{1,6})?)\\s*[,、，]\\s*(\\S.*)$');
+  /** Dòng ko / ja "선배, 레벨이 올랐어요!" -> {rest, voc, close} khi mở đầu là mục glossary đứng riêng (kể cả 2 mục "진우 씨,") + dấu phẩy;
+   *  chấp nhận ngoặc mở đứng trước; ghép lại bằng voc + ', ' + rest + close. Không áp dụng -> {rest: line, voc: '', close: ''}. */
+  function splitVocative(line, g) {
+    const none = { rest: line, voc: '', close: '' };
+    const m = VOCATIVE_RE.exec(line);
+    if (!m) return none;
+    const [, opener, head] = m;
+    let rest = m[3];
+    const toks = head.split(/\s+/).filter(Boolean);
+    if (!toks.length || !toks.every((t) => Object.prototype.hasOwnProperty.call(g.entries, t))) return none;
+    let close = '';
+    while (rest && VOC_CLOSE.includes(rest[rest.length - 1])) { close = rest[rest.length - 1] + close; rest = rest.slice(0, -1); }
+    rest = rest.trimEnd();
+    if (!rest) return none;
+    return { rest, voc: opener + GLOSS_MARK + toks.map((t) => g.entries[t]).join(' '), close };
   }
 
   // ------------------------------------------------------------ điểm vào
@@ -546,19 +706,20 @@ function createTranslator(env) {
       const joined = ids.map((i) => lines[i]).join('\n');
       let eff = {};
       if (tl === 'vi') {
-        if (sl === 'ja' || sl === 'ko') { const b = await data(`glossary/_base-${sl}.json`); if (b) Object.assign(eff, b); }
-        if (opts.glossary) { const u = await data(`glossary/${opts.glossary}.json`); if (u) Object.assign(eff, u); }
+        if (sl === 'zh' || sl === 'ja' || sl === 'ko') { const b = await data(`glossary/_base-${sl}.json`); if (b) Object.assign(eff, b); }   // preset nền < tên tự nhận < glossary người dùng
+        const user = opts.glossary ? ((await data(`glossary/${opts.glossary}.json`)) || {}) : {};
         if (sl === 'zh' && opts.autoNames !== false) {
-          try { Object.assign(eff, await detectNames(joined, new Set(Object.keys(eff)))); } catch (e) { /* bỏ qua */ }
+          try { Object.assign(eff, await detectNames(joined, new Set([...Object.keys(eff), ...Object.keys(user)]))); } catch (e) { /* bỏ qua */ }
         }
+        Object.assign(eff, user);
       }
       const g = makeGlossary(eff, joined);
-      const vocs = {};
+      const vocs = {}, vcloses = {};
       const units = ids.map((i) => {
         let text = lines[i].trim();
         if (g.rx && tl === 'vi' && (sl === 'ko' || sl === 'ja')) {   // "선배, 레벨이…" -> lời gọi dịch riêng, ghép lại sau
-          const m = text.match(/^([^\s,、，]{1,12})\s*[,、，]\s*(\S[\s\S]*)$/);
-          if (m && g.entries[m[1]] !== undefined && gProtect(g, m[2]) !== m[2]) { vocs[i] = g.entries[m[1]]; text = m[2]; }
+          const v = splitVocative(text, g);
+          if (v.voc) { vocs[i] = v.voc; vcloses[i] = v.close; text = v.rest; }
         }
         return gProtect(g, text).split('\n').map((x) => x.trim()).join(' ');
       });
@@ -584,8 +745,8 @@ function createTranslator(env) {
           t = gSpace(g, t);
           t = gSecondPass(g, gRestore(g, t, true), true);
         }
-        if (vocs[i] !== undefined && t) t = GLOSS_MARK + vocs[i] + ', ' + lowerLead(t);
-        t = postprocess(t, tl, sl);
+        if (vocs[i] !== undefined && t) t = vocs[i] + ', ' + lowerLead(t) + vcloses[i];
+        t = postprocess(t, tl, sl, lines[i]);
         const lead = tl === 'vi' ? (lines[i].match(LEAD_RE)[1] || '').replace(/　/g, '') : '';
         out[i] = t ? lead + t : '';
       });
@@ -593,6 +754,6 @@ function createTranslator(env) {
     return out;
   }
 
-  return { translateLines, detectLang, postprocess, toHanViet, loadHanViet, detectNames, cool };
+  return { translateLines, detectLang, postprocess, toHanViet, loadHanViet, detectNames, cool, internals: { makeGlossary, gProtect, gRestore, splitVocative } };
 }
 if (typeof module !== 'undefined' && module.exports) module.exports = { createTranslator };

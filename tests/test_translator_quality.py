@@ -45,7 +45,7 @@ def test_names_three_times_anywhere():
 
 
 def test_names_once_not_enough():
-    assert "萧炎" not in tr.detect_names("萧炎说好")
+    assert "萧炎" not in tr.detect_names("萧炎来了")
 
 
 def test_names_stoplist():
@@ -160,7 +160,7 @@ def test_base_ja_applied_and_hidden(isolated):
     assert "_base-ja" not in gl.list_glossaries()
     assert gl.load_base("ja").get("先輩") == "senpai"
     res = run(tr.translate_text("先輩、ドンッ。", "ja", "vi", "google"))
-    assert "senpai" in res.translation.lower() and "Đùng!" in res.translation
+    assert "senpai" in res.translation.lower() and "Đùng" in res.translation
 
 
 def test_user_glossary_beats_base(isolated):

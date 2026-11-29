@@ -6,13 +6,14 @@ import asyncio
 import json
 import logging
 import re
+import unicodedata
 import weakref
 from dataclasses import dataclass, field
 
 import httpx
 
 import app.engines as _engines
-from app import cache, config, glossary as glossary_store, hanviet
+from app import cache, config, glossary as glossary_store, hanviet, korean
 from app.engines import ENGINES, Engine, EngineError
 from app.engines.base import split_by_limit
 from app.langs import HANGUL_RE, LANGS, NO_SPACE_LANGS, CJK_LANGS, base_lang, detect_lang, has_cjk, normalize_lang
@@ -79,7 +80,9 @@ _HAN = "一-鿿"
 _HAN_RUN = re.compile(f"[{_HAN}]+")
 _NAME_CTX = set("说道笑看问的和与对把被")  # ký tự thường đứng ngay sau tên người
 _NAME_CTX_ALL = _NAME_CTX | set("：，。！？")
-_SUFFIXES = ("学院", "宗", "门", "派", "谷", "峰", "山", "城", "殿", "阁", "宫", "楼", "崖", "台", "府", "岛", "国")
+_SUFFIXES = ("学院", "宗", "门", "派", "谷", "峰", "山", "城", "殿", "阁", "宫", "楼", "崖", "台", "府", "岛", "国",
+             "镇", "村", "寺", "庙", "堂", "洞", "诀", "丹", "功")
+_SFX_LONG = {"诀", "丹", "功"}  # hậu tố dễ trùng từ thường: cần >= 3 chữ đứng trước
 _FUNC_FIRST = set("的了在是入进去到从被把和与对也都就还又")  # tiền tố vô nghĩa của tên địa danh / môn phái
 _data_cache: dict[str, object] = {}
 
@@ -103,48 +106,172 @@ def _stoplist() -> set[str]:
     return set(_load_json("zh_name_stoplist.json", []))
 
 
-def detect_names(text: str, user_keys: set[str] | None = None) -> dict[str, str]:
-    """Tên riêng tiếng Trung xuất hiện lặp lại trong cả job -> Hán-Việt ("萧炎" -> "Tiêu Viêm").
+def _words() -> set[str]:
+    """Từ 2 chữ thông thường (CC-CEDICT, data/zh_words.txt): ứng viên tên trùng từ này bị loại (曾经, 沉默 ...)."""
+    if "zh_words.txt" not in _data_cache:
+        try:
+            raw = (config.DATA_DIR / "zh_words.txt").read_text(encoding="utf-8")
+            _data_cache["zh_words.txt"] = {w for w in raw.split() if w}
+        except OSError:
+            log.warning("thiếu data/zh_words.txt")
+            _data_cache["zh_words.txt"] = set()
+    return _data_cache["zh_words.txt"]  # type: ignore[return-value]
 
-    Họ (đơn / kép, data/zh_surnames.json) + 1–2 chữ: >= 2 lần khi liền sau là ký tự ngữ cảnh tên (说 道 ， 。 ...)
-    hoặc >= 3 lần bất kỳ; tên trong 《》; địa danh / môn phái = 2–4 chữ + hậu tố (宗 门 谷 ...) >= 2 lần.
+
+# Chữ không bao giờ (hoặc hiếm khi) làm chữ đầu của phần tên riêng: 曾经 / 何自己 / 他是 ...
+_WEAK_GIVEN = set("经自是不的了在有也都就还又和与对把被说道笑看问为之而以其此这那他她它你我着过吗呢吧啊么什者上下中里内外前后")
+_PRON = set("他她它你我")
+_TERM_END = set("级阶尊境层重界")  # 王级 / 武尊 / 筑基境: thuật ngữ, để preset xử lý
+_TITLES = ("大哥", "管事", "大叔", "大爷", "哥哥", "姐姐", "弟弟", "妹妹", "师兄", "师姐", "师弟", "师妹", "师父", "师尊", "长老", "公子", "小姐", "少爷", "掌门", "宗主", "将军",
+           "大人", "姑娘", "道友", "前辈", "先生", "老师", "夫人", "老板", "总裁", "队长", "同学", "医生")
+_PREFIX_NICK = {"小": "Tiểu", "老": "lão", "阿": "A"}
+# Tên chỉ xuất hiện 1 lần vẫn nhận khi liền sau là động từ nói ("陈嘉豪说", "赵坤笑道") hoặc dấu hai chấm + ngoặc thoại.
+_SINGLE_CTX = set("说道笑问")
+_NOT_NAME_END = set("地得")
+# Họ + chức danh -> mã gộp một mục ("王腾长老" -> "trưởng lão Vương Đằng"): (nghĩa Việt, đứng trước tên?)
+_TITLE_VI: dict[str, tuple[str, bool]] = {
+    "长老": ("trưởng lão", True), "掌门": ("chưởng môn", True), "宗主": ("tông chủ", True),
+    "将军": ("tướng quân", True), "队长": ("đội trưởng", True), "医生": ("bác sĩ", True), "先生": ("ông", True),
+    "管事": ("quản sự", False), "大哥": ("đại ca", False), "师兄": ("sư huynh", False), "师姐": ("sư tỷ", False),
+    "师弟": ("sư đệ", False), "师妹": ("sư muội", False), "师父": ("sư phụ", False), "师尊": ("sư tôn", False),
+    "公子": ("công tử", False), "小姐": ("tiểu thư", False), "少爷": ("thiếu gia", False),
+    "大人": ("đại nhân", False), "夫人": ("phu nhân", False), "前辈": ("tiền bối", False),
+    "道友": ("đạo hữu", False), "姑娘": ("cô nương", False),
+}
+
+
+def _voc_ctx(text: str, start: int, end: int) -> bool:
+    """“小林，…” : tên đứng đầu câu thoại, ngay sau là dấu phẩy."""
+    return text[max(0, start - 1):start] in ("“", "「", "『", "\"") and text[end:end + 1] in ("，", ",")
+
+
+def _single_ctx(text: str, end: int) -> bool:
+    nxt = text[end] if end < len(text) else ""
+    return nxt in _SINGLE_CTX or (nxt == "：" and text[end + 1:end + 2] in ("“", "「", "\"", "‘"))
+
+
+def _title_compounds(text: str, single: set[str], double: set[str], stop: set[str], words: set[str],
+                     skip: set[str]) -> dict[str, str]:
+    """"王腾长老" / "赵管事" / "王长老" (họ + 0–2 chữ tên + chức danh, kể cả chỉ xuất hiện 1 lần) -> một mục glossary
+    "trưởng lão Vương Đằng" / "Triệu quản sự": mục dài nhất thắng 长老 / 管事 của preset nền, nên tên không còn bị tách
+    khỏi chức danh (MT trả pinyin cho phần tên còn lại)."""
+    out: dict[str, str] = {}
+    for title, (vi, prefix) in _TITLE_VI.items():
+        for m in re.finditer(re.escape(title), text):
+            p = m.start()
+            if any(len(k) > len(title) and k.endswith(title) and text[:m.end()].endswith(k) for k in skip):
+                continue  # 执法长老: preset nền lo
+            for L in (3, 2, 1):
+                if p - L < 0:
+                    continue
+                cand = text[p - L:p]
+                if not _HAN_RUN.fullmatch(cand):
+                    continue
+                sl = 2 if cand[:2] in double else (1 if cand[0] in single else 0)
+                if not sl or (L - sl) > 2:
+                    continue
+                given = cand[sl:]
+                if cand in stop or (L == 2 and cand in words) or (L == 3 and cand[:2] in words):
+                    continue
+                if any(c in _WEAK_GIVEN or c in _TERM_END or c in _NOT_NAME_END for c in given):
+                    continue
+                if p - L > 0 and text[p - L - 1] + cand[0] in words:
+                    continue  # 宗门长老: "门" dính chữ trước thành từ
+                hv = hanviet.to_hanviet(cand)
+                if not hv or re.search(f"[{_HAN}]", hv):
+                    continue
+                out[cand + title] = f"{vi} {hv}" if prefix else f"{hv} {vi}"
+                break
+    return out
+
+
+def detect_names(text: str, user_keys: set[str] | None = None) -> dict[str, str]:
+    """Tên riêng tiếng Trung -> Hán-Việt ("萧炎" -> "Tiêu Viêm").
+
+    Họ (đơn / kép, data/zh_surnames.json) + 1–2 chữ, nhận khi: >= 3 lần bất kỳ, hoặc >= 2 lần ở "ngữ cảnh mạnh"
+    (liền sau là 说 道 ， 。 ..., đứng đầu cụm chữ Hán, hoặc kề chức danh 师兄 长老 ...), hoặc 1 lần ở lời gọi
+    đầu câu thoại (“林动，…”). Loại: ứng viên trùng stoplist / từ điển 2 chữ (曾经), phần tên mở đầu bằng chữ chức
+    năng (何自己), lần xuất hiện mà họ dính chữ trước (非常高) hay chữ cuối dính chữ sau thành từ (陆沉默).
+    Cũng nhận: tên trong 《》, địa danh / môn phái = 2–4 chữ + hậu tố >= 2 lần, 小/老/阿 + họ (小陈 -> Tiểu Trần),
+    tên không họ (2 chữ cuối của tên 3 chữ) khi xuất hiện riêng >= 2 lần.
     """
     single, double = _surnames()
     stop = _stoplist()
+    words = _words()
     skip = user_keys or set()
     total: dict[str, int] = {}
-    ctx: dict[str, int] = {}
-    found: set[str] = set()
+    strong: dict[str, int] = {}
+    voc: set[str] = set()
+    single_ok: set[str] = set()
     for m in _HAN_RUN.finditer(text):
         run = m.group(0)
         n = len(run)
+        before = text[m.start() - 1] if m.start() > 0 else ""
         for i in range(n):
             sl = 2 if run[i:i + 2] in double else (1 if run[i] in single else 0)
             if not sl:
                 continue
+            if i > 0 and run[i - 1] + run[i] in words:  # họ dính chữ trước thành từ: 非常高 -> 常高
+                continue
+            prev2 = run[max(0, i - 2):i]
             for g in (1, 2):
                 j = i + sl + g
                 if j > n:
                     break
                 cand = run[i:j]
+                given = cand[sl:]
                 if cand[-1] in _NAME_CTX or cand in stop or (len(cand) == 3 and cand[:2] in stop):
                     continue
+                if any(c in _WEAK_GIVEN or c in _TERM_END for c in given) or (len(cand) == 2 and cand in words):
+                    continue
+                if any(cand.endswith(t) for t in _TITLES):
+                    continue
+                inside = j < n
+                nxt = run[j] if inside else (text[m.end()] if m.end() < len(text) else "")
+                if inside and cand[-1] + nxt in words:  # 陆沉 + 默 -> 沉默
+                    continue
                 total[cand] = total.get(cand, 0) + 1
-                nxt = run[j] if j < n else (text[m.end()] if m.end() < len(text) else "")
-                if nxt and nxt in _NAME_CTX_ALL:
-                    ctx[cand] = ctx.get(cand, 0) + 1
+                nxt2 = run[j:j + 2]
+                if (nxt and nxt in _NAME_CTX_ALL) or i == 0 or prev2 in _TITLES or nxt2 in _TITLES:
+                    strong[cand] = strong.get(cand, 0) + 1
+                if i == 0 and before in "“「『\"" and not inside and nxt in "，：,":  # “林动，你终于来了”
+                    voc.add(cand)
+                if (((nxt in _SINGLE_CTX) if inside else _single_ctx(text, m.end())) and not any(c in _NOT_NAME_END for c in given)
+                        and not (len(cand) == 4 and cand[:2] in words)
+                        and not (len(cand) == 3 and sl == 1 and cand[:2] in words)):
+                    single_ok.add(cand)  # 1 lần nhưng ngay trước 说 / 道 / 笑 / ：“ -> tên người
+    found: set[str] = set()
     for cand, t in total.items():
-        if t >= 3 or ctx.get(cand, 0) >= 2:
+        if t >= 2 or cand in voc or cand in single_ok:
+            if len(cand) == 3 and cand[1:] in words and cand not in voc and cand not in single_ok and strong.get(cand, 0) < 2 and t < 3:
+                continue  # 3 chữ mà 2 chữ cuối là một từ thường (天明) chỉ nhận khi >= 3 lần
             found.add(cand)
     # 萧炎 vs 萧炎儿: chọn bản dài khi nó chiếm gần hết các lần xuất hiện của bản ngắn
     for cand in sorted(found, key=len, reverse=True):
         for other in list(found):
-            if other != cand and len(other) < len(cand) and cand.startswith(other) \
-                    and total[cand] >= 0.8 * total[other]:
+            if other != cand and len(other) < len(cand) and cand.startswith(other)                     and total[cand] >= 0.8 * total[other]:
                 found.discard(other)
+    # 雷台 vs 风雷台: bản ngắn là đuôi của bản dài đã nhận (sau khi gộp địa danh) thì bỏ — xử lý sau khi gộp hậu tố
+    # tên không họ: 莫轻舞 -> 轻舞 khi 2 chữ cuối xuất hiện riêng >= 2 lần
+    for cand in list(found):
+        if len(cand) == 3 and cand[0] in single and cand[:2] not in double:
+            g2 = cand[1:]
+            if g2 not in stop and g2 not in words and g2[0] not in _WEAK_GIVEN                     and text.count(g2) - text.count(cand) >= 2:
+                found.add(g2)
     for t in re.findall(f"《([{_HAN}]{{2,10}})》", text):  # tên trong 《》
         if t not in stop:
             found.add(t)
+    # 小 / 老 / 阿 + họ (+ 1 chữ): >= 2 lần
+    for mm in re.finditer(f"([小老阿])([{_HAN}])([{_HAN}]?)", text):
+        pre, sn, gv = mm.groups()
+        if sn not in single:
+            continue
+        for nm in ((sn + gv) if gv else sn, sn):
+            key = pre + nm
+            if (text.count(key) >= 2 or _single_ctx(text, mm.start() + len(key))
+                                         or _voc_ctx(text, mm.start(), mm.start() + len(key))) and key not in stop and key not in words and not (nm[-1] in _WEAK_GIVEN):
+                found.add(key)
+                break
     # địa danh / môn phái: 2–4 chữ + hậu tố, >= 2 lần
     sfx_total: dict[str, int] = {}
     for m in _HAN_RUN.finditer(text):
@@ -157,7 +284,9 @@ def detect_names(text: str, user_keys: set[str] | None = None) -> dict[str, str]
                         break
                     pre = run[start - k:start]
                     key = pre + sfx
-                    if pre[0] in _FUNC_FIRST or any(c in _NAME_CTX for c in pre) or key in stop:
+                    if pre[0] in _FUNC_FIRST or any(c in _NAME_CTX or c in _PRON for c in pre) or key in stop:
+                        continue
+                    if sfx in _SFX_LONG and k < 3:
                         continue
                     sfx_total[key] = sfx_total.get(key, 0) + 1
                 start = run.find(sfx, start + 1)
@@ -165,11 +294,19 @@ def detect_names(text: str, user_keys: set[str] | None = None) -> dict[str, str]
     for k, c in good.items():  # trong các chuỗi cùng đuôi, giữ bản dài nhất còn đủ số lần
         if not any(o != k and o.endswith(k) and good[o] >= 0.8 * c for o in good):
             found.add(k)
+    for k in list(found):
+        if any(o != k and len(o) > len(k) and o.endswith(k) and o[-1] in "".join(_SUFFIXES) for o in found):
+            found.discard(k)
     out: dict[str, str] = {}
+    out.update(_title_compounds(text, single, double, stop, words, skip))
     for cand in sorted(found):
         if cand in skip:
             continue
-        hv = hanviet.to_hanviet(cand)
+        if cand[0] in _PREFIX_NICK and len(cand) <= 3:
+            hv = hanviet.to_hanviet(cand[1:])
+            hv = f"{_PREFIX_NICK[cand[0]]} {hv}" if hv else hv
+        else:
+            hv = hanviet.to_hanviet(cand)
         if hv and not re.search(f"[{_HAN}]", hv):
             out[cand] = hv
     return out
@@ -306,10 +443,52 @@ _KO_SUFFIX = ("에게서|에게|에서|한테|으로|부터|까지|처럼|보다
               "로|에|씨|님|군|양")
 
 
+_KATA = "ァ-ヺーヽヾ"
+_KATA_SFX = re.compile(f"^[{_KATA}]{{1,4}}$")
+_LEFT_BLOCK = f"{_KATA}一-鿿"
+
+
+def _kata_unit(key: str) -> tuple[str, int]:
+    """Đơn vị lặp nhỏ nhất của khoá katakana: "ゴゴゴ" -> ("ゴ", 3), "ドン" -> ("ドン", 1)."""
+    n = len(key)
+    for p in range(1, n + 1):
+        if n % p == 0 and key == key[:p] * (n // p):
+            return key[:p], n // p
+    return key, 1
+
+
+_KANA_ONLY = re.compile(r"^[ぁ-ゟァ-ヺー]{2,6}$")
+_NOT_SFX = {"ハロワ", "ハローワーク"}
+_PUNCT_EDGE = r"\s「『（(\[【“\"'、。！？!?…・―—:：,，」』）)\]】”"
+_SFX_LEFT = f"(?<![^{_PUNCT_EDGE}])"
+_SFX_RIGHT = f"(?=[{_PUNCT_EDGE}]|$)"
+
+
+def _sfx_keys() -> frozenset[str]:
+    """Khoá tượng thanh / tượng hình của preset nền ja (kana thuần, giá trị viết hoa hoặc ngắn): chỉ khớp khi đứng riêng."""
+    if not _data_cache.get("sfx"):
+        keys = set()
+        try:
+            for k, v in glossary_store.load_base("ja").items():
+                if _KANA_ONLY.match(k) and k not in _NOT_SFX and not k.startswith("お"):
+                    keys.add(k)
+        except Exception:
+            log.warning("không đọc được preset nền ja")
+        _data_cache["sfx"] = frozenset(keys)
+    return _data_cache["sfx"]  # type: ignore[return-value]
+
+
 def _key_regex(key: str) -> str:
-    """Khoá chữ Latin cần ranh giới từ (CR#4: "Lin" không khớp trong "Linda"); khoá Hán / kana khớp chuỗi con.
+    """Khoá chữ Latin cần ranh giới từ (CR#4: "Lin" không khớp trong "Linda"); khoá Hán khớp chuỗi con.
+    Khoá katakana ngắn (<= 4 ký tự, tượng thanh: ドン ゴゴゴ ザッ) không được dính trong từ ghép (床ドン, ドンキホーテ:
+    trước không phải katakana / Hán, sau không phải katakana) và nuốt cả đoạn lặp (ゴゴゴゴ, ドンドン -> một mục).
     Khoá Hangul khớp theo TỪ (T15: "형" không được dính trong "형제" / "사형" / "대형"): đứng sau không phải Hangul,
     và theo sau là hết từ, hoặc một trợ từ (은/는/이/가/을/를/에게/아/야…) rồi hết từ."""
+    if _KATA_SFX.match(key) or key in _sfx_keys():
+        unit, k = _kata_unit(key)
+        if key in _sfx_keys():  # tượng thanh chỉ khớp khi đứng riêng: ガサッと茂みが / どさっと置いた (trạng từ) bị bỏ qua
+            return f"{_SFX_LEFT}(?:{re.escape(unit)}){{{k},}}{_SFX_RIGHT}"
+        return f"(?<![{_LEFT_BLOCK}])(?:{re.escape(unit)}){{{k},}}(?![{_KATA}])"
     rx = re.escape(key)
     if _LATIN_START.match(key[0]):
         rx = f"(?<![{_LATIN_CHAR}])" + rx
@@ -320,6 +499,24 @@ def _key_regex(key: str) -> str:
     elif _HANGUL_START.match(key[-1]):
         rx += f"(?=(?:{_KO_SUFFIX})?(?![{_HANGUL_C}]))"
     return rx
+
+
+class _Entries(dict):
+    """Glossary đã chuẩn hoá. Đoạn lặp của khoá tượng thanh (ゴゴゴゴ cho khoá ゴゴゴ) tra ra mục của khoá gốc."""
+
+    rep: list[tuple[str, int, str]]
+
+    def canon(self, text: str) -> str:
+        if dict.__contains__(self, text):
+            return text
+        for unit, k, key in self.rep:
+            n = len(text) // len(unit)
+            if n >= k and text == unit * n:
+                return key
+        raise KeyError(text)
+
+    def __missing__(self, text: str) -> str:
+        return self[self.canon(text)]
 
 
 def _is_latin_key(key: str) -> bool:
@@ -334,7 +531,9 @@ def compile_glossary(glossary: dict[str, str] | None,
     if not entries:
         return None, {}
     keys = sorted(entries, key=len, reverse=True)  # khoá dài trước: 大师兄 thắng 大师 tại cùng vị trí
-    return re.compile("|".join(_key_regex(k) for k in keys)), entries
+    ent = _Entries(entries)
+    ent.rep = [(*_kata_unit(k), k) for k in keys if _KATA_SFX.match(k)]
+    return re.compile("|".join(_key_regex(k) for k in keys)), ent
 
 
 # Đánh dấu (ký tự dùng riêng, không xuất ra ngoài) chỗ vừa chèn mục glossary: postprocess viết hoa mục
@@ -401,7 +600,7 @@ class _Glossary:
         pattern, _ = self.compiled
         if pattern is None:
             return text
-        return pattern.sub(lambda m: self.token(self.index[m.group(0)]), text)
+        return pattern.sub(lambda m: self.token(self.index[self.entries.canon(m.group(0))]), text)
 
     def restore(self, text: str, mark: bool = False) -> str:
         if not self.keys:
@@ -471,21 +670,114 @@ def _straight_quotes(text: str) -> str:
     return "".join(out)
 
 
-def _drop_doubled_closers(text: str) -> str:
-    """Bỏ ” thừa không có “ mở và đứng ngay sau một ” khác / dấu câu cuối ("“Chào”.”" -> "“Chào”.")."""
-    if "”" not in text:
+_SENT_END = ".!?…,;:"
+
+
+def _count_src_pairs(src_line: str | None) -> int | None:
+    """Số cặp ngoặc kép của dòng nguồn (「 『 “ mở + nửa số " thẳng); None khi không biết nguồn."""
+    if not src_line:
+        return None
+    return len(re.findall("[「『“]", src_line)) + (src_line.count('"') + 1) // 2
+
+
+def _balance_quotes(text: str, src_pairs: int | None = None) -> str:
+    """Cân bằng “ ” trên một dòng (chạy SAU khi chuẩn hoá khoảng trắng, nên “.” ”” đã thành “.”””).
+
+    - ” thừa đứng sát một ” khác (kể cả cách khoảng trắng) hoặc chỉ cách dấu câu -> bỏ ("“Chào.””").
+    - Engine đóng ngoặc sớm ("“A.” B.”"): không xoá ” thật; xoá ” đóng sớm để lời thoại kéo tới ” cuối khi nguồn có đúng
+      1 cặp ngoặc (hoặc khi không biết nguồn và ngoặc đầu kết thúc bằng dấu câu). Nguồn nhiều cặp: thêm “ mở cho đoạn thừa.
+    - “ mở lồng không có ” giữa ("“A “B”") -> bỏ “ thứ hai; mở mà không đóng -> thêm ” cuối dòng
+      (nếu dòng kết thúc bằng ' hoặc ’ thẳng thì đổi nó thành ”).
+    """
+    if "“" not in text and "”" not in text:
         return text
-    out: list[str] = []
+    out = list(text)
+    excess = text.count("“") - text.count("”")
     depth = 0
-    for ch in text:
+    last_close = -1          # chỉ số ” đã đóng một cặp ở độ sâu 0
+    last_open_at_depth0 = -1  # chỉ số “ mở cặp gần nhất ở độ sâu 0
+    closed_since_open = True
+    for i, ch in enumerate(text):
         if ch == "“":
-            depth += 1
-        elif ch == "”":
-            if depth == 0 and out and out[-1] in "”.!?…,;:":
+            if depth >= 1 and not closed_since_open and excess > 0:
+                out[i] = ""
+                excess -= 1
                 continue
-            depth = max(0, depth - 1)
-        out.append(ch)
-    return "".join(out)
+            if depth == 0:
+                last_open_at_depth0 = i
+            depth += 1
+            closed_since_open = False
+        elif ch == "”":
+            closed_since_open = True
+            if depth > 0:
+                depth -= 1
+                if depth == 0:
+                    last_close = i
+                continue
+            # ” thừa ở độ sâu 0
+            j = i - 1
+            while j >= 0 and (out[j] == "" or out[j].isspace()):
+                j -= 1
+            prev = out[j] if j >= 0 else ""
+            gap = text[last_close + 1:i] if last_close >= 0 else ""
+            has_words = any(c.isalnum() for c in gap)
+            if prev == "”" or (last_close >= 0 and not has_words) or (last_close < 0 and i == 0):
+                out[i] = ""
+                continue
+            if last_close >= 0:
+                inner = text[last_open_at_depth0 + 1:last_close].rstrip()
+                early = (src_pairs == 1) if src_pairs is not None else bool(inner) and inner[-1] in _SENT_END
+                if early:
+                    out[last_close] = ""   # xoá ” đóng sớm, giữ ” hiện tại
+                    last_close = -1
+                elif src_pairs is not None and src_pairs >= 2:
+                    # nguồn nhiều cặp: ” này là thật, mất “ mở -> mở lại ở câu cuối của đoạn nằm ngoài ngoặc
+                    ends = [m.end() for m in re.finditer(r"[.!?…]\s+", gap)]
+                    pos = last_close + 1 + (ends[-1] if ends else 0)
+                    while pos < i and (out[pos] == "" or out[pos].isspace()):
+                        pos += 1
+                    out[pos] = "“" + out[pos]
+                else:
+                    out[i] = ""             # “đi” rồi.” -> bỏ ” thừa
+                continue
+            # không có cặp nào trước đó: thêm “ ở đầu câu
+            k = 0
+            while k < len(out) and (out[k] == "" or out[k].isspace() or out[k] in "([{"):
+                k += 1
+            if k < i:
+                out[k] = "“" + out[k]
+    res = "".join(out)
+    if depth > 0:
+        stripped = res.rstrip()
+        if stripped.endswith(("'", "’")):
+            res = stripped[:-1] + "”"
+        else:
+            res = stripped + "”" + res[len(stripped):]
+    return res
+
+
+_SQ_OPEN_CTX = set(" 	 ([{“‘«—–-:/\"") | {GLOSS_MARK}
+
+
+def _single_quotes(text: str) -> str:
+    """'…' thẳng (Microsoft dùng cho 《》 / 『』 lồng trong lời thoại) -> ‘…’. Dấu nháy giữa từ (Wan'er, Lin's) giữ nguyên;
+    ' không có cặp (còn thừa) cũng giữ nguyên."""
+    if "'" not in text:
+        return text
+    chars = list(text)
+    n = len(chars)
+    opens: list[int] = []
+    for i, ch in enumerate(chars):
+        if ch != "'":
+            continue
+        prev = chars[i - 1] if i > 0 else ""
+        nxt = chars[i + 1] if i + 1 < n else ""
+        if (prev == "" or prev in _SQ_OPEN_CTX) and nxt and not nxt.isspace():
+            opens.append(i)
+        elif opens and not (prev.isalnum() and nxt.isalnum()):
+            chars[opens.pop()] = "‘"
+            chars[i] = "’"
+    return "".join(chars)
 
 
 _KO_HONORIFIC_RE = re.compile(r"\b([A-ZÀ-Ỹ][^\W\d_]*(?:-[^\W\d_]+)*) (ssi|nim)\b")
@@ -505,11 +797,12 @@ def _cap_word(word: str) -> str:
     return word[0].upper() + word[1:]
 
 
-def postprocess(text: str, target: str, source: str | None = None) -> str:
+def postprocess(text: str, target: str, source: str | None = None, src_line: str | None = None) -> str:
     """Hậu xử lý một dòng bản dịch.
 
-    Đích tiếng Việt: chuẩn ngoặc kép (「」『』, "…" thẳng, ``…'') -> “ ”), dấu ba chấm, khoảng trắng; viết hoa mục
-    glossary chèn ở đầu câu / sau ngoặc mở; nguồn Nhật: "Satou san" -> "Satou-san".
+    Đích tiếng Việt: chuẩn ngoặc kép (「」『』, "…" thẳng, ``…'') -> “ ”), cân bằng ngoặc (`_balance_quotes`, dùng
+    `src_line` — dòng nguồn — để biết số cặp ngoặc), dấu ba chấm, khoảng trắng; viết hoa mục glossary chèn ở đầu câu /
+    sau ngoặc mở; kính ngữ Nhật / Hàn gạch nối ("Satou san" -> "Satou-san") sau khi đã bỏ dấu đánh dấu glossary.
     """
     if target in NO_SPACE_LANGS or target == "ko":
         return text.replace(GLOSS_MARK, "").strip()
@@ -519,19 +812,21 @@ def postprocess(text: str, target: str, source: str | None = None) -> str:
         text = re.sub(r"``|‘‘|„", "“", text)
         text = re.sub(r"''|’’", "”", text)
         text = _straight_quotes(text)
-        text = _drop_doubled_closers(text)
-        text = re.sub(r"…{2,}", "…", text)
-        text = re.sub(r"\.{3,}", "…", text)
-        text = re.sub(r"[.。]\s*…", "…", text)
         text = _FW_RE.sub(lambda m: _FULLWIDTH_PUNCT[m.group(0)], text)
         text = _SPACE_BEFORE_PUNCT.sub(r"\1", text)
         text = _SPACE_AFTER_OPEN.sub(r"\1", text)
+        text = _balance_quotes(text, _count_src_pairs(src_line))
+        text = _single_quotes(text)
+        text = re.sub(r"…{2,}", "…", text)
+        text = re.sub(r"\.{3,}", "…", text)
+        text = re.sub(r"[.。]\s*…", "…", text)
         text = _GLUED_PUNCT.sub(r"\1 ", text)
         text = _GLUED_ELLIPSIS.sub("… ", text)
         text = _CLOSE_GLUED.sub(r"\1 ", text)
         text = _OPEN_GLUED.sub(r" \1", text).replace("”“", "” “")
         if GLOSS_MARK in text:
             text = _MARK_CAP.sub(lambda m: m.group(1) + _cap_word(m.group(2)), text)
+        text = text.replace(GLOSS_MARK, "")  # kính ngữ sau khi bỏ dấu: "Hayato <mark>senpai" -> "Hayato senpai"
         if source and base_lang(source) == "ja":
             text = _HONORIFIC_RE.sub(r"\1-\2", text)
         elif source and base_lang(source) == "ko":   # "Jin-woo ssi" -> "Jin-woo-ssi", "hyung nim" -> "hyung-nim"
@@ -571,15 +866,19 @@ def _cache_id(eng: Engine) -> str:
     return cid if isinstance(cid, str) and cid else eng.name
 
 
-async def _engine_call(job: _Job, text: str) -> tuple[str, Engine]:
-    """Trả (bản dịch thô, engine đã dịch)."""
+async def _engine_call(job: _Job, text: str, pin_source: bool = False) -> tuple[str, Engine]:
+    """Trả (bản dịch thô, engine đã dịch). pin_source: không bao giờ gửi `auto` (dịch lại câu đã chèn chữ Việt:
+    Microsoft nhận diện câu trộn là `vi` và trả nguyên văn) — dùng ngôn ngữ nguồn đã nhận diện của cả job."""
     for eng in job.chain:
         if eng.name in job.dead:
             continue
         # engine glossary_inline (LLM) nhận mục glossary viết thẳng thay vì mã ZX<n>Z
         send = job.gloss.restore(text) if (job.gloss and eng.glossary_inline) else text
         src = job.source
-        if src == "auto" and not eng.supports_auto:
+        # Có mã giữ chỗ (ZX<n>Z) thì Microsoft nhận diện "auto" sai (zh -> "hsb" rồi trả nguyên văn): gửi ngôn ngữ đã đoán.
+        if src == "auto" and (pin_source or (job.gloss and job.heuristic not in ("", "auto") and not eng.glossary_inline)):
+            src = job.heuristic if job.heuristic not in ("", "auto") else detect_lang(text)
+        elif src == "auto" and not eng.supports_auto:
             src = detect_lang(job.gloss.restore(text) if job.gloss else text)
         hinted = bool(job.hint) and bool(getattr(eng, "supports_hint", False))
         key = cache.make_key(CACHE_VERSION, _cache_id(eng), src, job.target, job.hint if hinted else "", send)
@@ -673,7 +972,7 @@ async def _translate_units(units: list[str], job: _Job) -> list[str]:
                     if not engs[k].glossary_inline
                     and job.gloss.tokens(pieces[j][1]) - job.gloss.tokens(parts[k])]
             if lost:
-                redo = await asyncio.gather(*(_engine_call(job, job.gloss.restore(pieces[idx[k]][1])) for k in lost))
+                redo = await asyncio.gather(*(_engine_call(job, job.gloss.restore(pieces[idx[k]][1]), pin_source=True) for k in lost))
                 for k, (t, _) in zip(lost, redo):
                     parts[k] = " ".join(t.split("\n"))
         for j, t in zip(idx, parts):
@@ -713,16 +1012,26 @@ def _effective_glossary(text: str, src_lang: str, tgt: str, user: dict[str, str]
         eff.update(glossary_store.load_base(src_lang))
     except Exception:  # preset hỏng không được làm hỏng bản dịch
         log.warning("không đọc được preset nền %s", src_lang)
-    if auto_names and src_lang == "zh":
-        names = detect_names(text, {k.strip() for k in user})
-        eff.update(names)
-        job.names = names
+    if auto_names and src_lang in ("zh", "ko"):
+        try:
+            if src_lang == "zh":
+                names = detect_names(text, {k.strip() for k in user} | set(eff))  # eff đang chỉ có preset nền
+                job.names = names
+            else:  # tên Hàn -> Latin theo RR ("성진우" -> "Sung Jin-woo", "예린 씨" -> "Ye-rin-ssi")
+                names = korean.detect_names_ko(text, {k.strip() for k in user})
+                job.names = {k: v for k, v in names.items() if not k.endswith(("씨", "님"))}
+            eff.update(names)
+        except Exception:  # nhận diện tên hỏng không được làm hỏng bản dịch
+            log.exception("auto_names lỗi, bỏ qua tên tự nhận")
+            job.names = {}
     eff.update(user)
     job.names = {k: v for k, v in job.names.items() if eff.get(k) == v}
     return eff
 
 
-_VOCATIVE_RE = re.compile(r"^([^\s,、，]{1,12})\s*[,、，]\s*(\S.*)$")
+_VOC_OPEN = "\"“‘「『(（[【《"
+_VOC_CLOSE = "\"”’」』)）]】》"
+_VOCATIVE_RE = re.compile(rf"^([{re.escape(_VOC_OPEN)}]*)([^\s,、，]{{1,12}}(?:\s[^\s,、，]{{1,6}})?)\s*[,、，]\s*(\S.*)$")
 # Đại từ / từ chức năng tiếng Việt hay mở đầu câu: viết thường khi đứng sau lời gọi ("Sunbae, tôi ...").
 _LEAD_LOWER = {"tôi", "tớ", "tao", "mình", "ta", "anh", "em", "chị", "cậu", "bạn", "ông", "bà", "cô", "chú",
                "người", "chúng", "các", "đây", "đó", "này", "kia", "ai", "gì", "sao", "làm", "đã", "đang",
@@ -730,30 +1039,164 @@ _LEAD_LOWER = {"tôi", "tớ", "tao", "mình", "ta", "anh", "em", "chị", "cậ
 _LEAD_RE = re.compile(r"^([\"“‘(«\s]*)([^\W\d_]+)")
 
 
-def _split_vocative(line: str, gloss: _Glossary) -> tuple[str, str]:
-    """Dòng ko / ja "선배, 레벨이 올랐어요!" -> ("레벨이 올랐어요!", "sunbae") khi mở đầu là một mục glossary đứng riêng
-    + dấu phẩy và phần còn lại cũng có mục glossary. Hai mã giữ chỗ cách nhau dấu phẩy hay bị MT gộp bằng "và"
-    ("Sunbae và cấp độ ..."); tách lời gọi ra, dịch phần còn lại, rồi ghép lại sau. ("", "") nếu không áp dụng."""
+def _split_vocative(line: str, gloss: _Glossary) -> tuple[str, str, str]:
+    """Dòng ko / ja "선배, 레벨이 올랐어요!" -> ("레벨이 올랐어요!", "sunbae", "") khi mở đầu là mục glossary đứng riêng
+    (kể cả "진우 씨,": hai mục cách nhau một khoảng trắng) + dấu phẩy. Hai mã giữ chỗ cách nhau dấu phẩy hay bị MT gộp
+    bằng "và" ("Sunbae và cấp độ ..."); tách lời gọi ra, dịch phần còn lại, rồi ghép lại sau.
+    Dòng mở bằng ngoặc / nháy ("「선배, …」"): ngoặc mở nằm trong chuỗi lời gọi (ngay trước dấu đánh dấu glossary để
+    viết hoa đúng), ngoặc đóng ở phần thứ ba; ghép lại bằng `f"{voc}, {rest}{close}"`. ("", "", "") không áp dụng ->
+    trả (line, "", "")."""
     m = _VOCATIVE_RE.match(line)
-    if not m or m.group(1) not in gloss.entries:
-        return line, ""
-    rest = m.group(2)
-    if gloss.protect(rest) == rest:
-        return line, ""
-    return rest, gloss.entries[m.group(1)]
+    if not m:
+        return line, "", ""
+    opener, head, rest = m.groups()
+    toks = head.split()
+    if not toks or not all(t in gloss.entries for t in toks):
+        return line, "", ""
+    close = ""
+    while rest and rest[-1] in _VOC_CLOSE:
+        close = rest[-1] + close
+        rest = rest[:-1]
+    rest = rest.rstrip()
+    if not rest:
+        return line, "", ""
+    voc = opener + GLOSS_MARK + " ".join(gloss.entries[t] for t in toks)
+    return rest, voc, close
 
 
-def _lower_lead(text: str) -> str:
-    """Hạ chữ hoa đầu câu của bản dịch khi nó là đại từ / từ chức năng (đứng sau "Sunbae, ")."""
+def _vi_like(word: str) -> bool:
+    """Từ có dạng một âm tiết tiếng Việt ("Trà", "Hôm"): khác tên Latin ("Sunbae", "Hayato", "Oppa")."""
+    base = "".join(c for c in unicodedata.normalize("NFD", word.lower().replace("đ", "d")) if not unicodedata.combining(c))
+    return bool(_RX_VI_SYLLABLE.match(base)) and not any(c in base for c in "fjwz")
+
+
+def _lower_lead(text: str, names: set[str] | None = None) -> str:
+    """Hạ chữ hoa đầu câu của bản dịch đứng sau lời gọi ("Tiểu thư, Trà ..." -> "Tiểu thư, trà ..."), trừ khi từ đó là
+    tên đã biết (từ trong giá trị glossary), viết hoa toàn bộ, có gạch nối (Mizuki-chan) hoặc không có dạng âm tiết
+    Việt (Sunbae, Hayato)."""
     if text.startswith(GLOSS_MARK):
         return text
     m = _LEAD_RE.match(text)
-    if m and m.group(2)[0].isupper() and m.group(2).lower() in _LEAD_LOWER:
-        return text[: m.start(2)] + m.group(2)[0].lower() + text[m.start(2) + 1:]
+    if not m:
+        return text
+    w = m.group(2)
+    if not w[0].isupper() or (len(w) > 1 and w.isupper()) or text[m.end(2):m.end(2) + 1] == "-":
+        return text
+    if w in (names or ()) or not _vi_like(w):
+        return text
+    return text[: m.start(2)] + w[0].lower() + text[m.start(2) + 1:]
+
+
+# Đại từ xưng hô trong preset nền zh: bọc mã giữ chỗ thì MT hiểu mã là danh từ / tân ngữ ("một chiếc bổn tọa"). Thay
+# bằng 我 trước khi gửi MT, rồi đổi đại từ ngôi 1 MT trả về ("tôi" / "ta") thành từ preset. Chỉ làm khi dòng có đúng một
+# loại đại từ này và không có 我 / 咱 / 吾 thật (nếu không, không biết "tôi" nào là của từ nào -> để MT tự dịch).
+_PRON_TERMS = {
+    "本座": "", "老夫": r"(?![妻人])", "在下": r"(?![面方边来去一载])", "贫僧": "", "贫道": "", "晚辈": "", "老朽": "",
+    "本宫": "",
+}
+_PRON_RX = {k: re.compile(re.escape(k) + g) for k, g in _PRON_TERMS.items()}
+_RX_REAL_I = re.compile("[我咱吾俺]")
+_RX_VI_I = re.compile(r"(?<![\w])(?<!chúng )(?<!Chúng )(?:tôi|Tôi|ta|Ta|tao|Tao|tớ|Tớ)(?![\w])")
+
+
+# Từ tiếng Anh MT hay để sót trong tiên hiệp (nguồn zh): đổi sang thuật ngữ Hán-Việt.
+_ZH_EN_LEFT = (
+    (re.compile(r"\bTriple Tribulation\b"), "Tam Kiếp"), (re.compile(r"\bNine Tribulations?\b", re.I), "Cửu Kiếp"),
+    (re.compile(r"\bHeart[- ]Extinction\b"), "Diệt Tình"), (re.compile(r"\bTribulations?\b"), "Kiếp"),
+    (re.compile(r"\bFoundation Establishment\b"), "Trúc Cơ"), (re.compile(r"\bQi Condensation\b"), "Luyện Khí"),
+    (re.compile(r"\bGolden Core\b"), "Kim Đan"), (re.compile(r"\bNascent Soul\b"), "Nguyên Anh"),
+    (re.compile(r"\bSpirit Stones?\b"), "linh thạch"), (re.compile(r"\bSlash\b"), "Trảm"),
+)
+
+
+def _en_left_fix(text: str) -> str:
+    for rx, vi in _ZH_EN_LEFT:
+        text = rx.sub(vi, text)
     return text
 
 
+def _pron_pre(line: str, pron: dict[str, str]) -> tuple[str, str]:
+    """-> (dòng đã thay đại từ bằng 我, giá trị Việt) hoặc (line, "")."""
+    if not pron or _RX_REAL_I.search(line):
+        return line, ""
+    hit = [k for k in pron if _PRON_RX[k].search(line)]
+    if len(hit) != 1:
+        return line, ""
+    return _PRON_RX[hit[0]].sub("我", line), pron[hit[0]]
+
+
+def _pron_post(text: str, value: str) -> str:
+    return _RX_VI_I.sub(lambda m: GLOSS_MARK + value, text) if value else text
+
+
+_MAX_RETRY_LINES = 20
+_RX_CJK_CHAR = re.compile("[぀-ヿ㐀-鿿가-힯]")
+
+
+def still_source(src: str, out: str) -> bool:
+    """Bản "dịch" vẫn là văn bản nguồn CJK / Hangul (engine trả nguyên văn, chỉ đổi dấu câu / khoảng trắng)."""
+    chars = _RX_CJK_CHAR.findall(src)
+    return bool(chars) and sum(1 for c in chars if c in out) >= 0.8 * len(chars)
+
+
 async def _translate_lines(lines: list[str], source: str, target: str, engine: str,
+                           glossary: dict[str, str] | None, auto_names: bool = True) -> tuple[list[str], _Job]:
+    """Lô nhiều dòng khác ngôn ngữ (câu Trung + đoạn Việt chứa vài chữ Hán): với source=auto nhận diện TỪNG dòng, bỏ
+    qua dòng đã ở ngôn ngữ đích, dịch từng nhóm dòng liền nhau cùng ngôn ngữ; dòng còn nguyên văn nguồn CJK sau khi dịch
+    thì thử lại riêng với ngôn ngữ nhận diện của nó (một lần)."""
+    tgt = normalize_lang(target)
+    if tgt is None or tgt == "auto" or source not in (None, "", "auto") and normalize_lang(source) not in (None, "auto"):
+        return await _translate_lines_one(lines, source, target, engine, glossary, auto_names)
+    idx = [i for i, ln in enumerate(lines) if ln.strip()]
+    per = {i: detect_lang(lines[i]) for i in idx}
+    tb = base_lang(tgt)
+    bases = {base_lang(v) for v in per.values()}
+    if len(idx) > 1 and tb in bases and len(bases) > 1:
+        out = list(lines)
+        job: _Job | None = None
+        used: list[str] = []
+        run: list[int] = []
+
+        async def flush() -> None:
+            nonlocal job
+            if not run:
+                return
+            o, j = await _translate_lines_one([lines[i] for i in run], "auto", target, engine, glossary, auto_names)
+            for i, t in zip(run, o):
+                out[i] = t
+            used.extend(e for e in j.used if e not in used)
+            if job is None:
+                job = j
+            run.clear()
+
+        for i in idx:
+            if base_lang(per[i]) == tb:
+                await flush()  # dòng đích giữ nguyên
+            else:
+                if run and base_lang(per[run[-1]]) != base_lang(per[i]):
+                    await flush()
+                run.append(i)
+        await flush()
+        assert job is not None
+        job.used = used
+        res = out, job
+    else:
+        res = await _translate_lines_one(lines, source, target, engine, glossary, auto_names)
+    out, job = res
+    # dòng CJK / Hangul còn nguyên văn -> thử lại riêng với ngôn ngữ nhận diện của dòng đó
+    retry = [i for i in idx if still_source(lines[i], out[i]) and base_lang(per[i]) != tb]
+    for i in retry[:_MAX_RETRY_LINES]:
+        try:
+            o, j = await _translate_lines_one([lines[i]], per[i], target, engine, glossary, auto_names)
+        except (EngineError, ValueError):
+            continue
+        if o and not still_source(lines[i], o[0]):
+            out[i] = o[0]
+            job.used = list(job.used) + [e for e in j.used if e not in job.used]
+    return out, job
+
+
+async def _translate_lines_one(lines: list[str], source: str, target: str, engine: str,
                            glossary: dict[str, str] | None, auto_names: bool = True) -> tuple[list[str], _Job]:
     src = "auto" if source in (None, "", "auto") else normalize_lang(source)
     tgt = normalize_lang(target)
@@ -774,17 +1217,30 @@ async def _translate_lines(lines: list[str], source: str, target: str, engine: s
     eff = _effective_glossary(joined, src_lang, tgt, glossary, auto_names, job)
     if src_lang == "zh" and tgt == "vi":
         job.hint = detect_register(joined)
+    pron: dict[str, str] = {}
+    if src_lang == "zh" and tgt == "vi":
+        base = glossary_store.load_base("zh")
+        ukv = {k.strip(): v.strip() for k, v in (glossary or {}).items() if isinstance(k, str) and isinstance(v, str)}
+        # mục người dùng đặt khác preset nền (ví dụ ép "lão phu" cho LLM) giữ nguyên là mục glossary thường;
+        # trùng giá trị preset (slug tien-hiep chép lại 本座 -> bổn tọa) thì vẫn theo lớp đại từ
+        pron = {k: eff.pop(k) for k in list(_PRON_TERMS) if k in eff and (k not in ukv or ukv[k] == base.get(k))}
     gloss = _Glossary(eff, joined)
     job.gloss = gloss if gloss else None
-    vocatives: dict[int, str] = {}
+    vocatives: dict[int, tuple[str, str]] = {}
+    lead_names = {w for v in eff.values() for w in re.findall(r"[^\W\d_]+", v) if w[:1].isupper()}
     texts = {}
     for i in idx:
-        text, voc = lines[i].strip(), ""
+        text, voc, vclose = lines[i].strip(), "", ""
         if gloss and tgt == "vi" and src_lang in ("ko", "ja"):
-            text, voc = _split_vocative(text, gloss)
+            text, voc, vclose = _split_vocative(text, gloss)
         if voc:
-            vocatives[i] = voc
+            vocatives[i] = (voc, vclose)
         texts[i] = text
+    prons: dict[int, str] = {}
+    for i in idx:
+        texts[i], pv = _pron_pre(texts[i], pron)
+        if pv:
+            prons[i] = pv
     units = [gloss.protect(texts[i]) for i in idx]
     translated = await _translate_units(units, job)
     for i, t in zip(idx, translated):
@@ -793,12 +1249,47 @@ async def _translate_lines(lines: list[str], source: str, target: str, engine: s
             t = gloss.space_tokens(t)
         elif gloss:  # đích zh / ja: engine hay chèn khoảng trắng quanh mã -> "萧炎 已经登陆 天玄宗"
             t = gloss.unspace_tokens(t)
+        if src_lang == "zh" and tgt == "vi":
+            t = _en_left_fix(t)
+        if i in prons:
+            t = _pron_post(t, prons[i])
         t = apply_glossary(gloss.restore(t, mark=True), gloss.second_pass, mark=True)
         if i in vocatives and t:
-            t = f"{GLOSS_MARK}{vocatives[i]}, {_lower_lead(t)}"
-        t = postprocess(t, tgt, source=job.source if job.source != "auto" else job.heuristic)
+            t = f"{vocatives[i][0]}, {_lower_lead(t, lead_names)}{vocatives[i][1]}"
+        t = postprocess(t, tgt, source=job.source if job.source != "auto" else job.heuristic, src_line=lines[i])
         out[i] = (_leading_ws(lines[i], tgt) + t) if t else ""
     return out, job
+
+
+_RX_LATIN_WORD = re.compile(r"(?<!\w)[A-Za-z]{4,}(?!\w)")
+_RX_VI_SYLLABLE = re.compile(r"^(?:ngh|ng|nh|ph|th|tr|ch|gh|gi|kh|qu|[bcdghklmnpqrstvx])?[aeiouy]+(?:ng|nh|ch|[cmnpt])?$")
+
+
+def _english_words() -> set[str]:
+    """Từ tiếng Anh thông dụng (data/en_common_words.txt), đã loại từ trùng âm tiết tiếng Việt không dấu."""
+    if "en_common_words.txt" not in _data_cache:
+        try:
+            raw = (config.DATA_DIR / "en_common_words.txt").read_text(encoding="utf-8")
+            _data_cache["en_common_words.txt"] = {w for w in raw.split() if w and not _RX_VI_SYLLABLE.match(w)}
+        except OSError:
+            log.warning("thiếu data/en_common_words.txt")
+            _data_cache["en_common_words.txt"] = set()
+    return _data_cache["en_common_words.txt"]  # type: ignore[return-value]
+
+
+def _english_left(src_text: str, out_text: str, job: "_Job") -> bool:
+    """Bản dịch vi (nguồn zh / ja / ko) còn từ tiếng Anh thông dụng (Foundation, Sutra, Poison...) mà nguồn / glossary
+    không có: engine MT (Microsoft) hay chèn vào văn tiên hiệp. Có preset nền khớp thì từ đó đã được thay trước khi dịch."""
+    allowed = {w.lower() for w in _RX_LATIN_WORD.findall(src_text)}
+    if job.gloss:
+        for v in job.gloss.entries.values():
+            allowed.update(w.lower() for w in _RX_LATIN_WORD.findall(v))
+    eng = _english_words()
+    return any(w.lower() in eng and w.lower() not in allowed for w in _RX_LATIN_WORD.findall(out_text))
+
+
+def _quote_unbalanced(out_lines: list[str]) -> bool:
+    return any(ln.count("“") != ln.count("”") for ln in out_lines)
 
 
 def _qa_flags(src_lines: list[str], out_lines: list[str], detected: str, target: str, job: _Job) -> list[str]:
@@ -808,8 +1299,13 @@ def _qa_flags(src_lines: list[str], out_lines: list[str], detected: str, target:
         flags.append("cjk_left")
     if target != "ko" and HANGUL_RE.search(out_text):
         flags.append("hangul_left")
-    src_len = sum(len(ln.strip()) for ln in src_lines if ln.strip())
-    out_len = sum(len(ln.strip()) for ln in out_lines if ln.strip())
+    # dòng nguồn <= 4 ký tự (tượng thanh, "..."): tỉ lệ dao động quá lớn, bỏ khỏi phép tính
+    if len(src_lines) == len(out_lines):
+        pairs = [(a.strip(), b.strip()) for a, b in zip(src_lines, out_lines) if len(a.strip()) > 4]
+    else:  # số dòng lệch (đã có paragraph_mismatch): tính trên tổng
+        pairs = [(ln.strip(), "") for ln in src_lines if len(ln.strip()) > 4]
+    src_len = sum(len(a) for a, _ in pairs)
+    out_len = sum(len(b) for _, b in pairs) if len(src_lines) == len(out_lines) else         sum(len(ln.strip()) for ln in out_lines if ln.strip())
     rng = LENGTH_RATIOS.get((base_lang(detected), base_lang(target)))
     if rng and src_len >= MIN_RATIO_CHARS:
         ratio = out_len / src_len
@@ -821,6 +1317,10 @@ def _qa_flags(src_lines: list[str], out_lines: list[str], detected: str, target:
         flags.append("paragraph_mismatch")
     if job.used and job.requested not in job.used:
         flags.append("fallback")
+    if target == "vi" and _quote_unbalanced(out_lines):
+        flags.append("quote_unbalanced")
+    if target == "vi" and base_lang(detected) in ("zh", "ja", "ko") and _english_left("\n".join(src_lines), out_text, job):
+        flags.append("english_left")
     if target == "vi" and base_lang(detected) == "zh":
         if _pinyin_left(out_text):
             flags.append("pinyin_left")

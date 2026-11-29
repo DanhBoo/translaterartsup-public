@@ -123,7 +123,9 @@ def test_glossary_longest_key_first(isolated):
     g = isolated["google"]
     r = run(tr.translate_text("林动和林", "zh-CN", "vi", glossary={"林": "Rừng", "林动": "Lâm Động"}))
     # MT nhận mã giữ chỗ (khoá dài trước), bản dịch được bung lại thành mục glossary
-    assert g.calls[0][0] == "ZX0Z和ZX1Z"
+    import re
+    sent = g.calls[0][0]
+    assert re.fullmatch(r"ZX(\d+)Z和ZX(\d+)Z", sent) and sent.split("和")[0] != sent.split("和")[1][:-1]
     assert r.translation == "T[Lâm Động和Rừng]"
 
 
@@ -131,9 +133,9 @@ def test_glossary_inline_for_llm_style_engine(monkeypatch):
     eng = FakeEngine("inline")
     eng.glossary_inline = True
     add_engine(monkeypatch, eng)
-    r = run(tr.translate_text("老夫笑了", "zh-CN", "vi", engine="inline", glossary={"老夫": "lão phu"}))
-    assert eng.calls[0][0] == "lão phu笑了"
-    assert r.translation == "T[lão phu笑了]"
+    r = run(tr.translate_text("萧炎笑了", "zh-CN", "vi", engine="inline", glossary={"萧炎": "Tiêu Viêm"}))
+    assert eng.calls[0][0] == "Tiêu Viêm笑了"
+    assert r.translation == "T[Tiêu Viêm笑了]"
 
 
 def test_glossary_lost_token_retried_inline(monkeypatch):
@@ -143,10 +145,10 @@ def test_glossary_lost_token_retried_inline(monkeypatch):
             return "\n".join("mất mã" if "ZX" in ln else f"T[{ln}]" for ln in text.split("\n"))
 
     eng = add_engine(monkeypatch, Dropper("dropper"))
-    out = run(tr.translate_paragraphs(["老夫笑了", "他走了"], "zh-CN", "vi", engine="dropper",
-                                      glossary={"老夫": "lão phu"}))
-    assert out == ["T[lão phu笑了]", "T[他走了]"]
-    assert eng.calls[-1][0] == "lão phu笑了"
+    out = run(tr.translate_paragraphs(["萧炎笑了", "他走了"], "zh-CN", "vi", engine="dropper",
+                                      glossary={"萧炎": "Tiêu Viêm"}))
+    assert out == ["T[Tiêu Viêm笑了]", "T[他走了]"]
+    assert eng.calls[-1][0] == "Tiêu Viêm笑了"
 
 
 def test_glossary_adjacent_tokens_spaced(monkeypatch):

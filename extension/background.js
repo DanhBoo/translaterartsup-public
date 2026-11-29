@@ -169,7 +169,8 @@ const IMG_CACHE_COUNT = 5000;
 const RAM_CACHE_BYTES = 8_000_000;
 const TEXT_CACHE_MAX = 3000;         // số cặp chữ gốc -> bản dịch giữ cho mỗi bộ cài đặt
 const TEXT_CACHE_SIGS = 4;
-const aborted = new Set();           // reqId đã huỷ (đã ghép tabId)
+const aborted = new Set();
+const softStop = new Set();          // reqId: không gửi thêm lát nào nữa (lát đang bay vẫn chạy xong và vào bộ nhớ)           // reqId đã huỷ (đã ghép tabId)
 const refererSet = new Map();        // host -> giá trị Referer đã đặt
 const ramImg = new Map();            // khoá lưu -> {res, size}: bản RAM (LRU nhỏ) của bộ nhớ ảnh
 
@@ -226,10 +227,24 @@ async function fetchImageBlob(url, origin, signal) {
 // ---- bộ nhớ dịch ảnh bền: mỗi ảnh một khoá "ic:…" trong storage.local + chỉ mục LRU "icx".
 //      Mục = {k, width, height, blocks, done:[[a,b]…] (đoạn đã dịch, px nguồn), complete}. Ảnh dịch dở giữ lại để làm tiếp phần thiếu.
 const store = () => chrome.storage.local;
+
+/** Phiên bản bộ nhớ bền thay đổi (CACHE_VERSION) -> xoá mọi mục "ic:"/"tc:" + chỉ mục cũ (có thể chứa bản dịch hỏng). */
+async function migrateCache() {
+  try {
+    const got = await store().get('cv');
+    if (got && got.cv === TAS.CACHE_VERSION) return;
+    const all = await store().get(null);
+    const old = Object.keys(all || {}).filter((k) => k.startsWith('ic:') || k.startsWith('tc:') || k === 'icx' || k === 'tcx');
+    if (old.length) await store().remove(old);
+    await store().set({ cv: TAS.CACHE_VERSION });
+  } catch (_) { /* bỏ qua */ }
+}
+const cacheReady = migrateCache();
 let icIdx = null;                    // Map khoá lưu -> {size, ts}
 let icIdxTimer = 0;
 
 async function icLoad() {
+  await cacheReady;
   if (icIdx) return icIdx;
   icIdx = new Map();
   try {
@@ -304,11 +319,24 @@ async function icPut(k, res) {
   icIdxSave();
 }
 
+// ---- bản dịch hỏng: trả nguyên văn nguồn (chỉ khác dấu câu) trong khi nguồn không phải ngôn ngữ đích -> không lưu bền
+const normTr = (t) => String(t || '').replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
+const NON_TARGET_SCRIPT = /[぀-ヿ㐀-鿿가-힯฀-๿Ѐ-ӿ؀-ۿ]/;
+function looksUntranslated(src, tr, target, detected) {
+  const a = normTr(src);
+  if (!a || a !== normTr(tr)) return false;
+  const tg = String(target || 'vi').slice(0, 2).toLowerCase();
+  if (/^(zh|ja|ko)/.test(tg) ? false : NON_TARGET_SCRIPT.test(src)) return true;
+  const d = String(detected || '').slice(0, 2).toLowerCase();
+  return !!d && d !== 'auto' && d !== tg && /\S+\s+\S+/.test(String(src).trim()) && /\p{L}{3}/u.test(src);
+}
+
 // ---- bộ nhớ dịch chữ: theo bộ cài đặt (nguồn|đích|engine|glossary), LRU theo thứ tự chèn của Map
 const textMem = new Map();           // sig -> {map: Map(text -> tr), det: string, dirty: bool}
 let textTimer = 0;
 
 async function textLoad(sig) {
+  await cacheReady;
   let e = textMem.get(sig);
   if (e) return e;
   e = { map: new Map(), det: '', dirty: false };
@@ -392,7 +420,7 @@ function sendPart(tabId, reqId, width, height, blocks) {
 async function pageImage(msg, rid, tabId) {
   const s = await TAS.loadSettings();
   checkBackend(s);
-  const sig = [s.ocrLang, s.target, s.engine, s.glossary].join('|');
+  const sig = [s.ocrLang, s.target, s.engine, s.glossary].join('|');   // (CACHE_VERSION: migrateCache xoá mục cũ)
   const ck = msg.cacheKey ? `${sig}|${msg.cacheKey}` : '';
   let entry = ck ? await icGet(ck) : null;
   if (entry && entry.complete) {
@@ -408,6 +436,7 @@ async function pageImage(msg, rid, tabId) {
     else if (msg.url) blob = await fetchImageBlob(msg.url, msg.origin, ctl.signal);
     else throw new BackendError('Thiếu nguồn ảnh', 'fetch_failed');
     if (aborted.has(rid)) throw new BackendError('Đã huỷ', 'aborted');
+    if (softStop.has(rid)) throw new BackendError('Đã dừng', 'aborted');
 
     let bmp;
     try { bmp = await createImageBitmap(blob); } catch (_) {
@@ -418,12 +447,14 @@ async function pageImage(msg, rid, tabId) {
     if (entry && (entry.width !== W || entry.height !== H)) entry = null;   // ảnh đã đổi: làm lại từ đầu
     const done = entry ? entry.done.map((r) => r.slice()) : [];
     const all = entry ? entry.blocks.slice() : [];
+    let badBlock = false;                    // có khối dịch = chữ OCR -> không lưu bền ảnh này (lần sau thử lại)
     const sc = W > PAGE_MAX_W ? PAGE_MAX_W / W : 1;
     const view = Array.isArray(msg.view) ? [msg.view[0] * H, msg.view[1] * H] : null;
     const work = SL.planWork(H, Math.floor(PAGE_SLICE_H / sc), Math.round(PAGE_OVERLAP / sc), done, view);
     // Backend OCR xử lý tuần tự nên gửi nhiều lát song song không nhanh hơn: chạy lần lượt, lát đang hiện trước.
     for (let k = 0; k < work.length; k++) {
       if (aborted.has(rid)) throw new BackendError('Đã huỷ', 'aborted');
+      if (softStop.has(rid)) throw new BackendError('Đã dừng', 'aborted');    // tắt chế độ: không phát lát mới
       const sl = work[k];
       let part;
       if (work.length === 1 && H === sl.h && sc === 1 && /^image\/(png|jpeg)$/.test(blob.type)) part = blob;
@@ -439,21 +470,23 @@ async function pageImage(msg, rid, tabId) {
       const mapped = [];
       for (const b of Array.isArray(j.blocks) ? j.blocks : []) {
         if (!Array.isArray(b.bbox) || b.bbox.length < 4) continue;
+        if (b.translation != null && looksUntranslated(b.text, b.translation, s.target, '')) badBlock = true;
         const [bx, by, bw, bh] = b.bbox.map(Number);
         mapped.push(Object.assign({}, b, { bbox: [bx / f, by / f + sl.y, bw / f, bh / f] }));
       }
       SL.mergeBlocks(all, mapped);
       done.push([sl.y, sl.y + sl.h]);
       const last = k === work.length - 1;
-      if (ck) await icPut(ck, { width: W, height: H, blocks: all, done, complete: last });
+      if (ck && !badBlock) await icPut(ck, { width: W, height: H, blocks: all, done, complete: last });
       if (!last) sendPart(tabId, msg.reqId, W, H, all);          // hiện dần từng lát
     }
     if (bmp.close) bmp.close();
-    if (ck && !work.length) await icPut(ck, { width: W, height: H, blocks: all, done, complete: true });
+    if (ck && !badBlock && !work.length) await icPut(ck, { width: W, height: H, blocks: all, done, complete: true });
     return { ok: true, width: W, height: H, blocks: all };
   } finally {
     if (controllers.get(rid) === ctl) controllers.delete(rid);
     aborted.delete(rid);
+    softStop.delete(rid);
     keepAliveEnd();
   }
 }
@@ -465,6 +498,7 @@ async function batchTranslate(texts, reqId) {
   const sig = [s.source || 'auto', target, s.engine || 'google', s.glossary || '', s.autoNames ? 1 : 0].join('|');
   const cache = await textLoad(sig);
   const miss = [...new Set(texts)].filter((t) => !cache.map.has(t));
+  const fresh = new Map();                       // bản dịch nghi hỏng: trả cho lần này, không lưu
   if (miss.length) {
     const body = { texts: miss, source: s.source || 'auto', target, engine: s.engine || 'google', auto_names: !!s.autoNames };
     if (s.glossary) body.glossary_slug = s.glossary;
@@ -474,14 +508,21 @@ async function batchTranslate(texts, reqId) {
     if (!j || !Array.isArray(j.translations) || j.translations.length !== miss.length) {
       throw new BackendError('Máy chủ trả số bản dịch không khớp', 'mismatch');
     }
+    const bad = new Set(Array.isArray(j.untranslated) ? j.untranslated.map(Number) : []);
+    const flags = Array.isArray(j.items) ? j.items : (Array.isArray(j.status) ? j.status : null);   // phòng khi máy chủ thêm cờ theo mục
     miss.forEach((t, i) => {
       const tr = j.translations[i];
-      if (typeof tr === 'string' && tr.trim()) cache.map.set(t, tr);
+      if (typeof tr !== 'string' || !tr.trim()) return;
+      const f = flags && flags[i];
+      const failed = bad.has(i) || (f && (f.ok === false || f.failed === true || f.untranslated === true)) ||
+        looksUntranslated(t, tr, target, j.detected);
+      if (failed) fresh.set(t, tr); else cache.map.set(t, tr);
     });
     if (j.detected && j.detected !== 'auto') cache.det = j.detected;
     cache.dirty = true;
   }
   const out = texts.map((t) => {
+    if (fresh.has(t)) return fresh.get(t);
     const tr = cache.map.get(t);
     if (tr === undefined) return '';
     cache.map.delete(t);                        // đưa lên cuối = dùng gần nhất
@@ -499,7 +540,7 @@ function errPayload(e) {
   return { ok: false, error: (e && e.message) || String(e), code: (e && e.code) || 'error' };
 }
 
-const HANDLED = [MSG.CAPTURE, MSG.COMIC, MSG.BATCH, MSG.ABORT, MSG.PAGE_IMG, MSG.LOAD, MSG.CACHE_INFO, MSG.CACHE_CLEAR];
+const HANDLED = [MSG.CAPTURE, MSG.COMIC, MSG.BATCH, MSG.ABORT, MSG.PAGE_IMG, MSG.WARM, MSG.LOAD, MSG.CACHE_INFO, MSG.CACHE_CLEAR, MSG.TAB_SHOW];
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !HANDLED.includes(msg.type)) return false;
@@ -526,12 +567,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.scripting.executeScript({ target: { tabId: sender.tab.id, frameIds: [0] }, files: ['content.js', 'pagemode.js'] });
         return { ok: true };
       }
+      case MSG.WARM: {
+        const st = await TAS.loadSettings();
+        try {
+          const r = await fetch(`${st.backendUrl}/api/meta`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+          const j = r.ok ? await r.json() : null;
+          return { ok: !!j, warm: !!(j && j.warm) };
+        } catch (_) { return { ok: false, warm: false }; }
+      }
       case MSG.CACHE_INFO:
         return cacheInfo();
+      case MSG.TAB_SHOW:
+        return { ok: await sendToTab({ id: msg.tabId, url: msg.url }, MSG.SHOW) };
       case MSG.CACHE_CLEAR:
         return cacheClear();
       case MSG.ABORT: {
-        if (rid) {
+        if (rid && msg.soft) {                 // tắt chế độ trang: chặn lát kế tiếp, giữ lát đang bay
+          softStop.add(rid);
+          if (softStop.size > 500) softStop.delete(softStop.values().next().value);
+        } else if (rid) {
           aborted.add(rid);
           if (aborted.size > 500) aborted.delete(aborted.values().next().value);
           for (const [k, c] of controllers) if (k === rid || k.startsWith(rid + ':')) c.abort();
@@ -550,16 +604,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // ------------------------------------------------------------------ kích hoạt từ tab
 
 async function sendToTab(tab, type) {
-  if (!tab || tab.id == null || !/^https?:/i.test(tab.url || 'http:')) return;
+  if (!tab || tab.id == null || !/^https?:/i.test(tab.url || 'http:')) return false;
   try {
     await chrome.tabs.sendMessage(tab.id, { type });
+    return true;
   } catch (_) {
     // Tab mở trước khi cài extension: chưa có content script -> chèn rồi gửi lại.
     try {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['common.js', 'boot.js'] });
       await chrome.tabs.sendMessage(tab.id, { type });
+      return true;
     } catch (e2) {
       console.warn('[TAS] không gửi được tới tab', e2);
+      return false;
     }
   }
 }

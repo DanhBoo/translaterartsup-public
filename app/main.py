@@ -37,7 +37,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import __version__, config, glossary, hanviet
 from app.engines import ENGINES, EngineError, engine_list
-from app.langs import LANGS, NO_SPACE_LANGS, detect_lang
+from app.langs import LANGS, NO_SPACE_LANGS, base_lang as _base_lang, detect_lang
 from app import translator as _translator
 
 log = logging.getLogger(__name__)
@@ -449,7 +449,13 @@ async def api_translate_batch(req: BatchReq) -> dict:
                                                   auto_names=req.auto_names)
     if len(out) != len(req.texts):  # hợp đồng: luôn cùng độ dài
         out = (list(out) + [""] * len(req.texts))[:len(req.texts)]
-    return {"translations": out, "engine": eng, "detected": det, "flags": flags}
+    # mục CJK / Hangul còn nguyên văn nguồn (engine lỗi / nhận diện sai): client không được cache bản "dịch" này
+    tb = _base_lang(req.target)
+    untranslated = [i for i, (a, b) in enumerate(zip(req.texts, out))
+                    if _translator.still_source(a, b) and _base_lang(detect_lang(a)) != tb]
+    if untranslated and "untranslated" not in flags:
+        flags = list(flags) + ["untranslated"]
+    return {"translations": out, "engine": eng, "detected": det, "flags": flags, "untranslated": untranslated}
 
 
 @app.post("/api/novel/fetch")
@@ -546,7 +552,7 @@ def _block_text_for_mt(text: str, lang: str) -> str:
 async def comic_translate(file: UploadFile | None = File(None), image_url: str | None = Form(None),
                           referer: str | None = Form(None), lang: str = Form("auto"),
                           target: str = Form("vi"), engine: str = Form("google"),
-                          glossary_slug: str | None = Form(None), auto_names: bool = Form(False)) -> dict:
+                          glossary_slug: str | None = Form(None), auto_names: bool = Form(True)) -> dict:
     _check_ocr_lang(lang)
     _check_langs(lang, target)
     _check_engine(engine)

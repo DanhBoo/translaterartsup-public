@@ -7,9 +7,10 @@
   window.__gmResp = (id, payload) => { const p = pending.get(id); pending.delete(id); if (p) p(payload); };
   const b2b = (b) => { const s = atob(b); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.buffer; };
   const LOCAL = /^http:\/\/127\.0\.0\.1:8837\//;
+  const NOFAST = !!window.__TAS_NOFAST__;
   const xhr = (d) => {
     const id = ++seq;
-    if (LOCAL.test(d.url) && location.hostname === '127.0.0.1') {   // nhanh: máy chủ model có CORS
+    if (!NOFAST && LOCAL.test(d.url) && location.hostname === "127.0.0.1") {   // nhanh: máy chủ model có CORS
       fetch(d.url).then(async (r) => {
         const out = { status: r.status, responseHeaders: 'content-type: ' + (r.headers.get('content-type') || ''), finalUrl: r.url };
         if (d.responseType === 'arraybuffer') out.response = await r.arrayBuffer(); else { out.responseText = await r.text(); out.response = out.responseText; }

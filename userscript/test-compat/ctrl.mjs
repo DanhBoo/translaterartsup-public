@@ -1,0 +1,11 @@
+import path from 'node:path'; import { fileURLToPath } from 'node:url';
+const here = path.dirname(fileURLToPath(import.meta.url));
+process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(here, 'browsers');
+const { webkit, devices } = await import('playwright');
+const b = await webkit.launch(); const c = await b.newContext({ ...devices['iPhone 13'] }); const p = await c.newPage();
+await p.goto('https://en.wikipedia.org/wiki/Manga', { waitUntil: 'domcontentloaded' });
+const S = 'document.querySelector("#mw-content-text").textContent';
+const a = await p.evaluate(S); await new Promise((r) => setTimeout(r, 8000)); const z = await p.evaluate(S);
+let i = 0; while (i < a.length && a[i] === z[i]) i++;
+console.log('drift without script:', a === z, a.length, z.length, i, JSON.stringify(a.slice(i, i + 40)), JSON.stringify(z.slice(i, i + 40)));
+await b.close();

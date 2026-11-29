@@ -41,8 +41,12 @@
     LOAD: 'tas:load',                // boot -> bg: chèn content.js + pagemode.js vào tab này
     TRIGGER: 'tas:trigger',          // bg/popup -> content: dịch khung nhìn
     TOGGLE_AUTO: 'tas:toggle-auto',  // bg -> content
+    TAB_SHOW: 'tas:tab-show',        // popup -> bg: {tabId, url} gửi SHOW tới tab (chèn content script nếu thiếu)
+    WARM: 'tas:warm',                // content -> bg: hỏi /api/meta, trả {ok, warm}
     SHOW: 'tas:show',                // bg/popup -> content: hiện lại nút đã ẩn bằng ⓧ
   });
+
+  const CACHE_VERSION = 2;           // tăng khi bộ nhớ dịch bền có thể chứa bản dịch hỏng -> background xoá mục phiên bản cũ
 
   const ERR_NO_SERVER = 'Chưa chạy server dịch — mở run.bat';
 
@@ -89,5 +93,5 @@
     return s;
   }
 
-  root.TAS = Object.freeze({ DEFAULTS, MSG, ERR_NO_SERVER, normalizeUrl, isLocalBackend, hostMatches, loadSettings });
+  root.TAS = Object.freeze({ DEFAULTS, MSG, CACHE_VERSION, ERR_NO_SERVER, normalizeUrl, isLocalBackend, hostMatches, loadSettings });
 })(typeof globalThis !== 'undefined' ? globalThis : self);

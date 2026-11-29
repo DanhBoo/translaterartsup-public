@@ -42,3 +42,7 @@ EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## data/zh_words.txt
+
+Danh sách từ tiếng Trung thông dụng, sinh bằng `scripts/build_zh_words.py` từ CC-CEDICT (https://cc-cedict.org, CC BY-SA 4.0). Dùng để loại từ thường khi tự nhận tên riêng. File này theo giấy phép CC BY-SA 4.0.

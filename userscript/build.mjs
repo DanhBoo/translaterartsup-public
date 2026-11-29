@@ -1,17 +1,40 @@
 // Ghép src/*.js + onnxruntime-web (ort.wasm.min.js) thành userscript/translaterartsup.user.js (một file, tự chứa).
-// Dùng: node build.mjs [--repo owner/repo] [--ref main] [--ort path/to/ort.wasm.min.js] [--test]
+// Dùng: node build.mjs [--repo owner/repo] [--ref main] [--ort path/to/ort.wasm.min.js] [--test] [--fetch-wasm]
+//   Bản clone mới: vendor/ort/ort-wasm-simd-threaded.mjs không nằm trong git -> tự tải từ jsDelivr (onnxruntime-web@1.22.0, kiểm SHA-256 cố định). --fetch-wasm tải thêm file .wasm (chỉ để chạy test).
 //   --test: xuất translaterartsup.test.user.js có móc kiểm thử (window.__TAS_HARNESS__.api) và cho phép http://127.0.0.1 làm nguồn model. Bản phát hành KHÔNG có hai thứ này.
 //   --repo/--ref: ghi vào CDN_BASE_DEFAULT (jsDelivr). Mặc định DanhBoo/translaterartsup-public@main (đổi @main thành @<tag> khi phát hành để tránh cache 12 h của jsDelivr).
 // Đồng thời sao chép data/ (glossary + Hán-Việt) từ ../data vào userscript/data/ để CDN phục vụ.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
-const repo = arg('repo', 'DanhBoo/translaterartsup-public');
-const ref = arg('ref', 'main');
+const DEF_REPO = 'DanhBoo/translaterartsup-public', DEF_REF = 'main';   // phải khớp hằng trong src/core.js (build kiểm)
+const repo = arg('repo', DEF_REPO);
+const ref = arg('ref', DEF_REF);
+if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[\w./-]+$/.test(ref)) throw new Error('--repo owner/repo, --ref tên nhánh/tag hợp lệ');
 const ortPath = arg('ort', path.join(here, 'vendor', 'ort.wasm.min.js'));
 const rd = (p) => fs.readFileSync(p, 'utf8');
+// ---- vendor/ort: tải khi thiếu (kiểm SHA-256) để bản clone mới build được
+const ORT_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
+const VENDOR = [
+  ['ort-wasm-simd-threaded.mjs', '30dd851d9c00622940500f71ddd2ff8820c5cb65270816080175b958705385a8', true],
+  ['ort-wasm-simd-threaded.wasm', '71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4', process.argv.includes('--fetch-wasm')],
+];
+fs.mkdirSync(path.join(here, 'vendor', 'ort'), { recursive: true });
+for (const [name, sha, need] of VENDOR) {
+  const f = path.join(here, 'vendor', 'ort', name);
+  const ok = fs.existsSync(f) && crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') === sha;
+  if (ok || !need) continue;
+  console.log('tải', name, 'từ', ORT_CDN);
+  const r = await fetch(ORT_CDN + name);
+  if (!r.ok) throw new Error('tải ' + name + ': HTTP ' + r.status);
+  const buf = Buffer.from(await r.arrayBuffer());
+  const got = crypto.createHash('sha256').update(buf).digest('hex');
+  if (got !== sha) throw new Error(name + ': SHA-256 không khớp (' + got + ')');
+  fs.writeFileSync(f, buf);
+}
 const TEST = process.argv.includes('--test');
 let ort = rd(ortPath).replace(/\/\/# sourceMappingURL=.*$/m, '');
 // H1: onnxruntime-web nạp "glue" emscripten bằng import(<blob:>) -> chết trên trang có CSP không cho blob: / trong content script Firefox.
@@ -28,11 +51,16 @@ const order = ['slices', 'ocr', 'translate', 'core', 'ui', 'main'];
 let body = order.map((n) => `// ---- ${n}.js ----\n` + rd(path.join(here, 'src', n + '.js')).replace(/\r\n/g, '\n').replace(/^if \(typeof module[^\n]*\n/gm, '')).join('\n');
 body = body.replace(/\/\*TEST\*\/[\s\S]*?\/\*\/TEST\*\//g, (m) => (TEST ? m : ''));
 body = body.replace('const TAS_TEST = false;', `const TAS_TEST = ${TEST};`);
-body = body.replace("'https://cdn.jsdelivr.net/gh/OWNER/REPO@main/userscript/'", `'https://cdn.jsdelivr.net/gh/${repo}@${ref}/userscript/'`);
+const VERSION = (/const TAS_VERSION = '([\d.]+)'/.exec(body) || [])[1];
+if (!VERSION) throw new Error('core.js: không thấy TAS_VERSION');
+for (const [from, to] of [[`gh/${DEF_REPO}@${DEF_REF}/userscript/`, `gh/${repo}@${ref}/userscript/`], [`raw.githubusercontent.com/${DEF_REPO}/${DEF_REF}/userscript/`, `raw.githubusercontent.com/${repo}/${ref}/userscript/`]]) {
+  if (!body.includes(from)) throw new Error('core.js: không thấy ' + from);
+  body = body.split(from).join(to);   // --repo/--ref ghim CDN_BASE_DEFAULT và UPDATE_URL
+}
 const header = `// ==UserScript==
 // @name         TranslaterArtSup — Dịch trang & truyện (điện thoại)
 // @namespace    translaterartsup
-// @version      0.1.4
+// @version      ${VERSION}
 // @description  Dịch chữ trên trang + dịch ảnh truyện (OCR ngay trên điện thoại, onnxruntime-web) sang tiếng Việt. Không cần máy chủ.
 // @author       TranslaterArtSup
 // @match        http://*/*
@@ -74,6 +102,6 @@ fs.writeFileSync(path.join(here, TEST ? 'translaterartsup.test.user.js' : 'trans
 const dst = path.join(here, 'data');
 fs.mkdirSync(path.join(dst, 'glossary'), { recursive: true });
 const src = path.join(here, '..', 'data');
-for (const f of ['hanviet.json', 'hanviet_overrides.json', 'hanviet_phrases.json', 'hanviet_phrases_auto.json', 'zh_surnames.json', 'zh_name_stoplist.json']) fs.copyFileSync(path.join(src, f), path.join(dst, f));
-for (const f of ['_base-ja.json', '_base-ko.json', 'tien-hiep.json', 'murim.json']) fs.copyFileSync(path.join(src, 'glossary', f), path.join(dst, 'glossary', f));
+for (const f of ['hanviet.json', 'hanviet_overrides.json', 'hanviet_phrases.json', 'hanviet_phrases_auto.json', 'zh_surnames.json', 'zh_name_stoplist.json', 'zh_words.txt', 'ko_surnames.json']) fs.copyFileSync(path.join(src, f), path.join(dst, f));
+for (const f of ['_base-zh.json', '_base-ja.json', '_base-ko.json', 'tien-hiep.json', 'murim.json']) fs.copyFileSync(path.join(src, 'glossary', f), path.join(dst, 'glossary', f));
 console.log('built', TEST ? 'TEST' : 'release', (out.length / 1024).toFixed(0) + ' KB');

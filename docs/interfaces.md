@@ -76,13 +76,17 @@ class TranslateResult:
     engine: str          # engine thực sự dùng (sau fallback)
     detected: str        # mã ngôn ngữ nguồn
     flags: list[str]     # cảnh báo QA: "cjk_left", "length_ratio", "paragraph_mismatch", "fallback",
-                         #   "hangul_left" (bản dịch còn Hangul, đích ≠ ko; T15), "pinyin_left" (vi từ nguồn Trung còn >= 2 từ pinyin viết hoa liền nhau), "register_mismatch"
-    names: dict[str, str] = {}  # CUỐI dataclass: tên riêng tự nhận diện (nguồn Trung -> Hán-Việt) thực sự được áp;
+                         #   "hangul_left" (bản dịch còn Hangul, đích ≠ ko; T15), "pinyin_left" (vi từ nguồn Trung còn >= 2 từ pinyin viết hoa liền nhau), "register_mismatch",
+                         #   "quote_unbalanced" (T24: dòng vi còn số “ ≠ số ” sau hậu xử lý), "english_left" (T24: vi từ nguồn zh/ja/ko còn từ Anh thông dụng
+                         #   — data/en_common_words.txt — mà nguồn / glossary không có)
+    names: dict[str, str] = {}  # CUỐI dataclass: tên riêng tự nhận diện (nguồn Trung -> Hán-Việt; nguồn Hàn -> RR, app/korean.py, T24) thực sự được áp;
                                 #   glossary người dùng thắng; preset nền data/glossary/_base-<lang>.json thua cả hai
                                 #   (T18) _base-<lang> chỉ chứa mục không mơ hồ; 사형 / 사제 nằm ở glossary tuỳ chọn `murim`.
                                 #   ko / ja -> vi: lời gọi đầu dòng ('선배, ...') cạnh mục glossary khác được tách khỏi mã giữ chỗ để MT không gộp bằng "và";
                                 #   đích zh / ja: bỏ khoảng trắng MT chèn quanh mục glossary khôi phục
 
+# T24: postprocess(text, target, source=None, src_line=None) — src_line (dòng nguồn) chỉ dùng để đếm số cặp ngoặc cho _balance_quotes.
+# app/korean.py: romanize_name(name, surname_len=1) -> "Sung Jin-woo"; detect_names_ko(text, user_keys=None) -> {hangul: latin}.
 async def translate_text(text: str, source: str = "auto", target: str = "vi",
                          engine: str = "google", glossary: dict[str, str] | None = None) -> TranslateResult
 
@@ -167,7 +171,7 @@ def ocr_image(data: bytes, lang: str = "auto") -> tuple[list[TextBlock], int, in
 | --- | --- | --- |
 | `GET /api/meta` | — | `{langs:[{code,name}], engines:[{name,label,available,needs_key}], ocr:{rapidocr,tesseract}, warm:bool, version}` |
 | `POST /api/translate` | `{text, source="auto", target="vi", engine="google", glossary_slug?, auto_names=true}` | `{translation, engine, detected, flags}` |
-| `POST /api/translate/batch` | `{texts:[str] (≤ 500 mục, tổng ≤ 50 000 ký tự), source="auto", target="vi", engine="google", glossary_slug?, auto_names=true}` | `{translations:[str] (cùng độ dài texts), engine, detected, flags}` |
+| `POST /api/translate/batch` | `{texts:[str] (≤ 500 mục, tổng ≤ 50 000 ký tự), source="auto", target="vi", engine="google", glossary_slug?, auto_names=true}` | `{translations:[str] (cùng độ dài texts), engine, detected, flags, untranslated:[int]}` — source=auto nhận diện từng mục; mục đã ở ngôn ngữ đích giữ nguyên; `untranslated` = chỉ số mục CJK / Hangul còn nguyên văn nguồn sau khi thử lại (kèm cờ `untranslated`): client KHÔNG cache các mục này |
 | `POST /api/novel/fetch` | `{url}` | Chapter dạng dict |
 | `POST /api/novel/translate` | `{url, source="auto", target="vi", engine="google", glossary_slug?, auto_names=true}` | Chapter dict + `{title_translation, translations:[str], engine, detected, flags}` |
 | `POST /api/ocr` | multipart: `file` hoặc `image_url`, `referer?`, `lang` | `{width, height, blocks:[{bbox,text,vertical,score}]}` |

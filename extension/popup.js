@@ -204,7 +204,8 @@ async function init() {
   $('showBtn').addEventListener('click', async () => {
     if (!tab) return;
     try {
-      await chrome.tabs.sendMessage(tab.id, { type: MSG.SHOW });
+      const r = await chrome.runtime.sendMessage({ type: MSG.TAB_SHOW, tabId: tab.id, url: tab.url });
+      if (!r || !r.ok) throw new Error('no');
       window.close();
     } catch (_) { flash('Không chạy được trên trang này'); }
   });

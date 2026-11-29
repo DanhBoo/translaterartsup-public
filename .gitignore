@@ -15,3 +15,10 @@ data/models/
 .backup/
 userscript/vendor/ort/
 userscript/*.test.user.js
+userscript/test-compat/node_modules
+userscript/test-compat/browsers
+userscript/test-compat/result-*.json
+userscript/test-compat/o-*.txt
+userscript/test-compat/dbg-*.mjs
+userscript/test-compat/rss-*.txt
+docs/qc/*_samples/out/novel_*

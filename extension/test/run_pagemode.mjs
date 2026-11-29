@@ -189,6 +189,18 @@ async function main() {
   check('tapMode=viewport: tap dịch khung nhìn kiểu cũ', (await p.eval(`T.until(() => T.api().state === 'translated', 4000)`)) && (await p.eval('T.pm().active')) === false);
   check('tapMode=viewport không gọi tas:page-image', (await p.eval('T.H().pmLog.length')) === 0);
 
+  // ------------------------------------------------ 11. tắt chế độ: không phát lát/yêu cầu mới
+  await load();
+  await p.eval('T.H().sliceN = 5; true');
+  await tap();
+  await p.eval(`T.until(() => T.H().sliceStarts >= 2, 4000)`);
+  await tap();                                   // tắt giữa chừng
+  const s0 = await p.eval('T.H().sliceStarts');
+  const pm0 = await p.eval('T.H().pmLog.length');
+  await sleep(2500);
+  check('tắt: không có lát / ảnh mới nào được phát đi sau khi tắt (bộ đếm giữ nguyên)', (await p.eval('T.pm().active')) === false &&
+    (await p.eval('T.H().sliceStarts')) === s0 && (await p.eval('T.H().pmLog.length')) === pm0, { s0, pm0, now: await p.eval('T.H().sliceStarts') });
+
   check('không có lỗi JS', errors.length === 0, errors);
   await p.close();
   const failed = results.filter((r) => !r.ok);

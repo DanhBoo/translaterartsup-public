@@ -706,13 +706,14 @@
       const job = { id: 'p' + (++seq), cancelled: false, reqIds: [] };
       textJob = job;
       const r = await I.translateTexts(job, miss);
-      textJob = null;
+      if (textJob === job) textJob = null;           // đừng xoá job của phiên mới (Hoàn tác nhanh)
       if (!active || ep !== epoch) return false;
       if (!r.ok) {
         textBackoff = Date.now() + 10000;
         for (const f of miss) attempted.delete(f.node);
       } else {
         for (const it of r.items) {
+          if (it.tr === it.text) continue;       // không nhớ bản "dịch" y nguyên (có thể là lỗi)
           tcache.delete(it.text);
           tcache.set(it.text, it.tr);
         }
@@ -756,7 +757,7 @@
         }
       }
     } finally {
-      textBusy = false;
+      if (ep === epoch) textBusy = false;            // tick cũ không được mở khoá tick của phiên mới
       if (active && ep === epoch && (pend.size || pendOverflow)) schedFlush();
     }
   }
@@ -870,9 +871,24 @@
     for (const t of ['keydown', 'pointerup', 'touchend']) window.addEventListener(t, onUserNav, true);
     tickTimer = setInterval(tick, TICK_MS);
     I.setState('working');
+    warmCheck(epoch);
     doScan(true);
     textTick(true);
     setTimeout(() => { if (active && !items.size && !(ts && ts.texts.length)) updateUI(); }, 1200);
+  }
+
+  /** Lần chạm đầu: máy chủ còn nạp mô hình -> báo "Đang khởi động…" (yêu cầu vẫn gửi đi ngay, máy chủ xếp hàng). */
+  async function warmCheck(ep0) {
+    let r;
+    try { r = await I.send({ type: MSG.WARM }); } catch (_) { return; }
+    if (!r || !r.ok || r.warm || !active || ep0 !== epoch) return;
+    I.showTip('Đang khởi động máy chủ dịch…', '', 2500);
+    for (let i = 0; i < 20 && active && ep0 === epoch; i++) {
+      await new Promise((res) => setTimeout(res, 1500));
+      try { r = await I.send({ type: MSG.WARM }); } catch (_) { return; }
+      if (!r || !r.ok || r.warm) return;
+      if (i % 2 === 1) I.showTip('Đang khởi động máy chủ dịch…', '', 2500);
+    }
   }
 
   function schedFlushImg() { needScan = true; schedFlush(); }
@@ -903,6 +919,7 @@
     }
     for (const it of [...items.values()]) {
       if (it.status === 'running' && it.reqIds.length && it.cap) abortItem(it);   // chỉ yêu cầu chụp màn hình mới bỏ
+      else for (const id of it.reqIds) I.send({ type: MSG.ABORT, reqId: id, soft: true });   // lát đang bay chạy xong, không phát lát mới
       removeItem(it, true);
     }
     capBusy = false;
