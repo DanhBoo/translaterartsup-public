@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TranslaterArtSup — Dịch trang & truyện (điện thoại)
 // @namespace    translaterartsup
-// @version      0.1.5
+// @version      0.1.6
 // @description  Dịch chữ trên trang + dịch ảnh truyện (OCR ngay trên điện thoại, onnxruntime-web) sang tiếng Việt. Không cần máy chủ.
 // @author       TranslaterArtSup
 // @match        http://*/*
@@ -932,6 +932,50 @@ function createTranslator(env) {
   const TITLES = ['大哥', '管事', '大叔', '大爷', '哥哥', '姐姐', '弟弟', '妹妹', '师兄', '师姐', '师弟', '师妹', '师父', '师尊', '长老', '公子', '小姐', '少爷', '掌门', '宗主', '将军',
     '大人', '姑娘', '道友', '前辈', '先生', '老师', '夫人', '老板', '总裁', '队长', '同学', '医生'];
   const PREFIX_NICK = { 小: 'Tiểu', 老: 'lão', 阿: 'A' };
+  // QC r3: tên chỉ xuất hiện 1 lần vẫn nhận khi liền sau là động từ nói / "：“"; họ + chức danh gộp thành một mục.
+  // QC r4: ba quy tắc server đang được sửa (在下 khớp 正在下雨, 向前辈 -> tên giả, hà Nội) -> tắt tới khi có bản sửa.
+  const FLAGS = { pronounClass: false, titleCompounds: false, lowerLeadNames: false };
+  const SINGLE_CTX = new Set([...'说道笑问']);
+  const NOT_NAME_END = new Set([...'地得']);
+  const TITLE_VI = {
+    长老: ['trưởng lão', true], 掌门: ['chưởng môn', true], 宗主: ['tông chủ', true], 将军: ['tướng quân', true], 队长: ['đội trưởng', true],
+    医生: ['bác sĩ', true], 先生: ['ông', true], 管事: ['quản sự', false], 大哥: ['đại ca', false], 师兄: ['sư huynh', false], 师姐: ['sư tỷ', false],
+    师弟: ['sư đệ', false], 师妹: ['sư muội', false], 师父: ['sư phụ', false], 师尊: ['sư tôn', false], 公子: ['công tử', false], 小姐: ['tiểu thư', false],
+    少爷: ['thiếu gia', false], 大人: ['đại nhân', false], 夫人: ['phu nhân', false], 前辈: ['tiền bối', false], 道友: ['đạo hữu', false], 姑娘: ['cô nương', false],
+  };
+  const VOC_OPEN = new Set([...'“「『"']);
+  const vocCtx = (text, start, end) => start > 0 && VOC_OPEN.has(text[start - 1]) && (text[end] === '，' || text[end] === ',');
+  const singleCtx = (text, end) => {
+    const nxt = end < text.length ? text[end] : '';
+    return (nxt !== '' && SINGLE_CTX.has(nxt)) || (nxt === '：' && VOC_OPEN.has(text[end + 1] || '') || (nxt === '：' && text[end + 1] === '‘'));
+  };
+  const HAN_FULL = new RegExp('^[' + HAN_CLS + ']+$');
+  function titleCompounds(text, single, dbl, stop, words, skip) {
+    const out = {};
+    for (const [title, [vi, prefix]] of Object.entries(TITLE_VI)) {
+      let at = text.indexOf(title);
+      for (; at !== -1; at = text.indexOf(title, at + 1)) {
+        const p = at, endp = at + title.length;
+        if ([...skip].some((k) => k.length > title.length && k.endsWith(title) && text.slice(0, endp).endsWith(k))) continue;
+        for (const L of [3, 2, 1]) {
+          if (p - L < 0) continue;
+          const cand = text.slice(p - L, p);
+          if (!HAN_FULL.test(cand)) continue;
+          const sl = dbl.has(cand.slice(0, 2)) ? 2 : (single.has(cand[0]) ? 1 : 0);
+          if (!sl || (L - sl) > 2) continue;
+          const given = cand.slice(sl);
+          if (stop.has(cand) || (L === 2 && words.has(cand)) || (L === 3 && words.has(cand.slice(0, 2)))) continue;
+          if ([...given].some((c) => WEAK_GIVEN.has(c) || TERM_END.has(c) || NOT_NAME_END.has(c))) continue;
+          if (p - L > 0 && words.has(text[p - L - 1] + cand[0])) continue;
+          const hv = toHanViet(cand);
+          if (!hv || new RegExp('[' + HAN_CLS + ']').test(hv)) continue;
+          out[cand + title] = prefix ? vi + ' ' + hv : hv + ' ' + vi;
+          break;
+        }
+      }
+    }
+    return out;
+  }
   const countOcc = (text, sub) => (sub ? text.split(sub).length - 1 : 0);
   let wordsSet = null;
   async function zhWords() {
@@ -945,7 +989,7 @@ function createTranslator(env) {
     if (!sn) return {};
     const words = await zhWords();
     const single = new Set(sn.single || []), dbl = new Set(sn.double || []);
-    const total = new Map(), strong = new Map(), voc = new Set();
+    const total = new Map(), strong = new Map(), voc = new Set(), singleOk = new Set();
     const inc = (m, k) => m.set(k, (m.get(k) || 0) + 1);
     const runs = [];
     HAN_RUN.lastIndex = 0;
@@ -973,13 +1017,15 @@ function createTranslator(env) {
           const nxt2 = run.slice(j, j + 2);
           if ((nxt && NAME_CTX_ALL.has(nxt)) || i === 0 || TITLES.includes(prev2) || TITLES.includes(nxt2)) inc(strong, cand);
           if (i === 0 && '“「『"'.includes(before) && !inside && '，：,'.includes(nxt)) voc.add(cand);   // “林动，你终于来了”
+          if ((inside ? (nxt !== '' && SINGLE_CTX.has(nxt)) : singleCtx(text, end)) && ![...given].some((c) => NOT_NAME_END.has(c))
+            && !(cand.length === 4 && words.has(cand.slice(0, 2))) && !(cand.length === 3 && sl === 1 && words.has(cand.slice(0, 2)))) singleOk.add(cand);   // 1 lần nhưng ngay trước 说 / 道 / 笑 / ：“
         }
       }
     }
     const found = new Set();
     for (const [cand, t] of total) {
-      if (t >= 2 || voc.has(cand)) {
-        if (cand.length === 3 && words.has(cand.slice(1)) && !voc.has(cand) && (strong.get(cand) || 0) < 2 && t < 3) continue;   // 天明: chỉ nhận khi >= 3 lần
+      if (t >= 2 || voc.has(cand) || singleOk.has(cand)) {
+        if (cand.length === 3 && words.has(cand.slice(1)) && !voc.has(cand) && !singleOk.has(cand) && (strong.get(cand) || 0) < 2 && t < 3) continue;   // 天明: chỉ nhận khi >= 3 lần
         found.add(cand);
       }
     }
@@ -1000,7 +1046,7 @@ function createTranslator(env) {
       if (!single.has(sname)) continue;
       for (const nm of [gv ? sname + gv : sname, sname]) {
         const key = pre + nm;
-        if (countOcc(text, key) >= 2 && !stop.has(key) && !words.has(key) && !WEAK_GIVEN.has(nm[nm.length - 1])) { found.add(key); break; }
+        if ((countOcc(text, key) >= 2 || singleCtx(text, mm.index + key.length) || vocCtx(text, mm.index, mm.index + key.length)) && !stop.has(key) && !words.has(key) && !WEAK_GIVEN.has(nm[nm.length - 1])) { found.add(key); break; }
       }
     }
     const sfx = new Map();   // địa danh / môn phái: 2–4 chữ + hậu tố, >= 2 lần
@@ -1028,6 +1074,7 @@ function createTranslator(env) {
     }
     await loadHanViet();
     const out = {};
+    if (FLAGS.titleCompounds) Object.assign(out, titleCompounds(text, single, dbl, stop, words, userKeys || new Set()));
     for (const cand of [...found].sort()) {
       if (userKeys && userKeys.has(cand)) continue;
       let v;
@@ -1059,11 +1106,38 @@ function createTranslator(env) {
   }
   /** Khoá Latin: ranh giới từ ("Lin" không khớp "Linda"); Hán: chuỗi con; Hangul: theo từ (+ trợ từ); katakana <= 4 ký tự (tượng thanh):
    *  trước không phải katakana / Hán (床ドン), sau không phải katakana, nuốt cả đoạn lặp (ゴゴゴゴ, ドンドン). */
-  function keyRegex(key) {
-    if (KATA_SFX.test(key)) { const [u, k] = kataUnit(key); return `(?<![${LEFT_BLOCK}])(?:${reEsc(u)}){${k},}(?![${KATA}])`; }
+  // Không dùng lookbehind (Safari < 16.4 không phân tích nổi): điều kiện "ký tự đứng trước" kiểm tay trong gReplace.
+  const PRE_LATIN = new RegExp('[' + LATIN_C + ']'), PRE_HANGUL = new RegExp('[' + HANGUL_C + ']'), PRE_LEFT = new RegExp('[' + LEFT_BLOCK + ']');
+  const SFX_EDGE = '\\s「『（(\\[【“"\'、。！？!?…・―—:：,，」』）)\\]】”';
+  const PRE_EDGE = new RegExp('[' + SFX_EDGE + ']');
+  const KANA_ONLY = /^[ぁ-ゟァ-ヺー]{2,6}$/;
+  const NOT_SFX = new Set(['ハロワ', 'ハローワーク']);
+  /** Khoá tượng thanh kana thuần của preset nền ja (trừ ハロワ, お…): chỉ khớp khi đứng riêng (trước: đầu / dấu câu / khoảng trắng; sau: tương tự). */
+  const sfxKeys = (base) => new Set(Object.keys(base || {}).filter((k) => KANA_ONLY.test(k) && !NOT_SFX.has(k) && !k.startsWith('お')));
+  function gPreBlocked(g, text, idx, m) {
+    if (idx === 0) return false;
+    const prev = text[idx - 1];
+    if (g.sfx && g.sfx.size) { const ck = gCanon(g, m); if (ck !== undefined && g.sfx.has(ck)) return !PRE_EDGE.test(prev); }
+    if (LATIN_START.test(m[0])) return PRE_LATIN.test(prev);
+    if (HANGUL_START.test(m[0])) return PRE_HANGUL.test(prev);
+    if (KATA_SFX.test(gCanon(g, m) || '')) return PRE_LEFT.test(prev);
+    return false;
+  }
+  function gReplace(g, rx, text, fn) {
+    rx.lastIndex = 0;
+    let out = '', last = 0, m;
+    while ((m = rx.exec(text))) {
+      if (m[0] === '') { rx.lastIndex++; continue; }
+      if (gPreBlocked(g, text, m.index, m[0])) { rx.lastIndex = m.index + 1; continue; }
+      out += text.slice(last, m.index) + fn(m[0]);
+      last = m.index + m[0].length;
+    }
+    return out + text.slice(last);
+  }
+  function keyRegex(key, sfx) {
+    if (sfx && sfx.has(key)) { const [u, k] = kataUnit(key); return `(?:${reEsc(u)}){${k},}(?=[${SFX_EDGE}]|$)`; }
+    if (KATA_SFX.test(key)) { const [u, k] = kataUnit(key); return `(?:${reEsc(u)}){${k},}(?![${KATA}])`; }
     let rx = reEsc(key);
-    if (LATIN_START.test(key[0])) rx = `(?<![${LATIN_C}])` + rx;
-    else if (HANGUL_START.test(key[0])) rx = `(?<![${HANGUL_C}])` + rx;
     const last = key[key.length - 1];
     if (LATIN_START.test(last)) rx += `(?![${LATIN_C}])`;
     else if (HANGUL_START.test(last)) rx += `(?=(?:${KO_SUFFIX})?(?![${HANGUL_C}]))`;
@@ -1079,7 +1153,7 @@ function createTranslator(env) {
     return undefined;
   }
 
-  function makeGlossary(entries, sourceText) {
+  function makeGlossary(entries, sourceText, sfx) {
     const keys = Object.keys(entries).filter((k) => k.trim() && String(entries[k]).trim()).sort((a, b) => b.length - a.length);
     const ent = {};
     for (const k of keys) ent[k] = String(entries[k]).trim();
@@ -1087,10 +1161,11 @@ function createTranslator(env) {
     if (!keys.length) return g;
     g.index = {};
     keys.forEach((k, i) => { g.index[k] = i; });
-    g.rep = keys.filter((k) => KATA_SFX.test(k)).map((k) => [...kataUnit(k), k]);
-    g.rx = new RegExp(keys.map(keyRegex).join('|'), 'g');
+    g.sfx = sfx || null;
+    g.rep = keys.filter((k) => KATA_SFX.test(k) || (sfx && sfx.has(k))).map((k) => [...kataUnit(k), k]);
+    g.rx = new RegExp(keys.map((k) => keyRegex(k, sfx)).join('|'), 'g');
     const k2 = keys.filter((k) => !isLatinKey(k));
-    g.rx2 = k2.length ? new RegExp(k2.map(keyRegex).join('|'), 'g') : null;   // lượt 2 trên bản dịch: không áp khoá Latin lên chữ Việt
+    g.rx2 = k2.length ? new RegExp(k2.map((k) => keyRegex(k, sfx)).join('|'), 'g') : null;   // lượt 2 trên bản dịch: không áp khoá Latin lên chữ Việt
     g.form = TOKEN_FORMS[0];
     for (const f of TOKEN_FORMS) { if (!tokenRe(f).test(sourceText || '')) { g.form = f; break; } }
     g.tokRe = tokenRe(g.form);
@@ -1099,7 +1174,7 @@ function createTranslator(env) {
   }
   function gProtect(g, text) {
     if (!g.rx) return text;
-    return text.replace(g.rx, (m) => { const k = gCanon(g, m); return k === undefined ? m : g.tok(g.index[k]); });
+    return gReplace(g, g.rx, text, (m) => { const k = gCanon(g, m); return k === undefined ? m : g.tok(g.index[k]); });
   }
   function gRestore(g, text, mark) {
     if (!g.rx) return text;
@@ -1118,7 +1193,7 @@ function createTranslator(env) {
   }
   function gSecondPass(g, text, mark) {   // khoá không phải chữ Latin còn sót trong bản dịch
     if (!g.rx2) return text;
-    return text.replace(g.rx2, (m) => { const k = gCanon(g, m); return k === undefined ? m : (mark ? GLOSS_MARK : '') + g.entries[k]; });
+    return gReplace(g, g.rx2, text, (m) => { const k = gCanon(g, m); return k === undefined ? m : (mark ? GLOSS_MARK : '') + g.entries[k]; });
   }
   function gTokens(g, text) {
     const s = new Set();
@@ -1234,9 +1309,9 @@ function createTranslator(env) {
       text = balanceQuotes(text, countSrcPairs(srcLine));
       text = singleQuotes(text);
       text = text.replace(/…{2,}/g, '…').replace(/\.{3,}/g, '…').replace(/[.。]\s*…/g, '…');
-      text = text.replace(new RegExp(`(?<=${W})([,;!?])(?=${W})`, 'gu'), '$1 ');
-      text = text.replace(/(?<=[^\s“‘(\[])…(?=[\p{L}\p{M}])/gu, '… ');
-      text = text.replace(/(”)(?=[\p{L}\p{M}])/gu, '$1 ').replace(new RegExp(`(?<=${W})(“)`, 'gu'), ' $1').replace(/”“/g, '” “');
+      text = text.replace(new RegExp(`(${W})([,;!?])(?=${W})`, 'gu'), '$1$2 ');
+      text = text.replace(/([^\s“‘(\[])…(?=[\p{L}\p{M}])/gu, '$1… ');
+      text = text.replace(/(”)(?=[\p{L}\p{M}])/gu, '$1 ').replace(new RegExp(`(${W})(“)`, 'gu'), '$1 $2').replace(/”“/g, '” “');
       if (text.includes(GLOSS_MARK)) {
         text = text.replace(new RegExp('(^\\s*|[.!?…]["”’)]?\\s+|[“‘(]\\s*)' + GLOSS_MARK + '([\\p{L}\\p{M}\\p{N}_]+)', 'gu'), (m, a, w) => a + capWord(w));
       }
@@ -1259,13 +1334,19 @@ function createTranslator(env) {
   }
 
   const LEAD_LOWER = new Set(['tôi', 'tớ', 'tao', 'mình', 'ta', 'anh', 'em', 'chị', 'cậu', 'bạn', 'ông', 'bà', 'cô', 'chú', 'người', 'chúng', 'các', 'đây', 'đó', 'này', 'kia', 'ai', 'gì', 'sao', 'làm', 'đã', 'đang', 'sẽ', 'không', 'có', 'là', 'thật', 'xin', 'hãy', 'cảm', 'chào', 'cuối', 'đừng', 'mau']);
-  function lowerLead(text) {
+  const VI_SYL = /^(?:ngh|ng|nh|ph|th|tr|ch|gh|gi|kh|qu|[bcdghklmnpqrstvx])?[aeiouy]+(?:ng|nh|ch|[cmnpt])?$/;
+  const viLike = (w) => { const b = w.toLowerCase().replace(/đ/g, 'd').normalize('NFD').replace(/\p{M}/gu, ''); return VI_SYL.test(b) && !/[fjwz]/.test(b); };
+  /** Hạ chữ hoa đầu bản dịch đứng sau lời gọi ("Tiểu thư, Trà…" -> "trà…"), trừ tên đã biết (names), viết hoa toàn bộ, có gạch nối, hoặc không có dạng âm tiết Việt. */
+  function lowerLead(text, names) {
     if (text.startsWith(GLOSS_MARK)) return text;
     const m = text.match(/^(["“‘(«\s]*)([\p{L}\p{M}]+)/u);
-    if (m && /\p{Lu}/u.test(m[2][0]) && LEAD_LOWER.has(m[2].toLowerCase())) return m[1] + m[2][0].toLowerCase() + m[2].slice(1) + text.slice(m[0].length);
-    return text;
+    if (!m) return text;
+    const w = m[2];
+    if (!FLAGS.lowerLeadNames) return /\p{Lu}/u.test(w[0]) && LEAD_LOWER.has(w.toLowerCase()) ? m[1] + w[0].toLowerCase() + w.slice(1) + text.slice(m[0].length) : text;
+    if (!/\p{Lu}/u.test(w[0]) || (w.length > 1 && w === w.toUpperCase() && w !== w.toLowerCase()) || text[m[0].length] === '-') return text;
+    if ((names && names.has(w)) || !viLike(w)) return text;
+    return m[1] + w[0].toLowerCase() + w.slice(1) + text.slice(m[0].length);
   }
-
   const VOC_CLOSE = '"”’」』)）]】》';
   const VOCATIVE_RE = new RegExp('^([\\"“‘「『(（\\[【《]*)([^\\s,、，]{1,12}(?:\\s[^\\s,、，]{1,6})?)\\s*[,、，]\\s*(\\S.*)$');
   /** Dòng ko / ja "선배, 레벨이 올랐어요!" -> {rest, voc, close} khi mở đầu là mục glossary đứng riêng (kể cả 2 mục "진우 씨,") + dấu phẩy;
@@ -1284,6 +1365,32 @@ function createTranslator(env) {
     if (!rest) return none;
     return { rest, voc: opener + GLOSS_MARK + toks.map((t) => g.entries[t]).join(' '), close };
   }
+
+  // Đại từ xưng hô của preset nền zh (本座 老夫 …): bọc mã giữ chỗ thì MT coi là danh từ ("một chiếc bổn tọa") -> thay bằng 我 trước MT,
+  // rồi đổi "tôi"/"ta" MT trả về thành từ preset. Chỉ khi dòng có đúng một loại và không có 我/咱/吾/俺 thật.
+  const PRON_TERMS = { 本座: '', 老夫: '(?![妻人])', 在下: '(?![面方边来去一载])', 贫僧: '', 贫道: '', 晚辈: '', 老朽: '', 本宫: '' };
+  const PRON_RX = Object.fromEntries(Object.entries(PRON_TERMS).map(([k, g]) => [k, new RegExp(k + g)]));
+  const RX_REAL_I = /[我咱吾俺]/;
+  const RX_VI_I = /(^|[^\p{L}\p{N}_])([Cc]húng )?(tôi|Tôi|ta|Ta|tao|Tao|tớ|Tớ)(?![\p{L}\p{N}_])/gu;
+  function pronPre(line, pron) {
+    if (!pron || !Object.keys(pron).length || RX_REAL_I.test(line)) return [line, ''];
+    const hit = Object.keys(pron).filter((k) => PRON_RX[k] && PRON_RX[k].test(line));
+    if (hit.length !== 1) return [line, ''];
+    return [line.replace(new RegExp(PRON_RX[hit[0]].source, 'g'), '我'), pron[hit[0]]];
+  }
+  const pronPost = (text, value) => (value ? text.replace(RX_VI_I, (m, a, ch) => (ch ? m : a + GLOSS_MARK + value)) : text);
+  // Từ tiếng Anh MT hay để sót trong tiên hiệp (nguồn zh)
+  const ZH_EN_LEFT = [[/\bTriple Tribulation\b/g, 'Tam Kiếp'], [/\bNine Tribulations?\b/gi, 'Cửu Kiếp'], [/\bHeart[- ]Extinction\b/g, 'Diệt Tình'], [/\bTribulations?\b/g, 'Kiếp'],
+    [/\bFoundation Establishment\b/g, 'Trúc Cơ'], [/\bQi Condensation\b/g, 'Luyện Khí'], [/\bGolden Core\b/g, 'Kim Đan'], [/\bNascent Soul\b/g, 'Nguyên Anh'],
+    [/\bSpirit Stones?\b/g, 'linh thạch'], [/\bSlash\b/g, 'Trảm']];
+  const enLeftFix = (text) => ZH_EN_LEFT.reduce((t, [rx, vi]) => t.replace(rx, vi), text);
+  const CJK_CHAR = /[぀-ヿ㐀-鿿가-힯]/g;
+  /** Bản "dịch" vẫn là văn bản nguồn CJK / Hangul (engine trả nguyên văn). */
+  function stillSource(src, out) {
+    const chars = String(src).match(CJK_CHAR);
+    return !!chars && chars.filter((c) => String(out).includes(c)).length >= 0.8 * chars.length;
+  }
+  const MAX_RETRY_LINES = 20;
 
   // ------------------------------------------------------------ điểm vào
   const LEAD_RE = /^([ \t　]*)/;
@@ -1306,16 +1413,27 @@ function createTranslator(env) {
     for (const [sl, ids] of Object.entries(bySrc)) {
       if (sl === tl || (tl === 'vi' && sl === 'vi')) { for (const i of ids) out[i] = lines[i]; continue; }
       const joined = ids.map((i) => lines[i]).join('\n');
-      let eff = {};
+      const pron = {};
+      let eff = {}, sfx = null, baseZh = {};
       if (tl === 'vi') {
-        if (sl === 'zh' || sl === 'ja' || sl === 'ko') { const b = await data(`glossary/_base-${sl}.json`); if (b) Object.assign(eff, b); }   // preset nền < tên tự nhận < glossary người dùng
+        if (sl === 'zh' || sl === 'ja' || sl === 'ko') { const b = await data(`glossary/_base-${sl}.json`); if (b) Object.assign(eff, b); if (sl === 'ja') sfx = sfxKeys(b); if (sl === 'zh') baseZh = b || {}; }   // preset nền < tên tự nhận < glossary người dùng
         const user = opts.glossary ? ((await data(`glossary/${opts.glossary}.json`)) || {}) : {};
         if (sl === 'zh' && opts.autoNames !== false) {
           try { Object.assign(eff, await detectNames(joined, new Set([...Object.keys(eff), ...Object.keys(user)]))); } catch (e) { /* bỏ qua */ }
         }
         Object.assign(eff, user);
+        if (sl === 'zh' && FLAGS.pronounClass) {   // mục người dùng đặt khác preset nền giữ là mục thường; trùng giá trị preset thì theo lớp đại từ
+          const ukv = {};
+          for (const [k, v] of Object.entries(user)) if (typeof v === 'string') ukv[k.trim()] = v.trim();
+          for (const k of Object.keys(PRON_TERMS)) {
+            if (Object.prototype.hasOwnProperty.call(eff, k) && (!(k in ukv) || ukv[k] === baseZh[k])) { pron[k] = eff[k]; delete eff[k]; }
+          }
+        }
       }
-      const g = makeGlossary(eff, joined);
+      const g = makeGlossary(eff, joined, sfx);
+      const leadNames = new Set();
+      for (const v of Object.values(eff)) for (const w of String(v).match(/[\p{L}\p{M}]+/gu) || []) if (/\p{Lu}/u.test(w[0])) leadNames.add(w);
+      const prons = {};
       const vocs = {}, vcloses = {};
       const units = ids.map((i) => {
         let text = lines[i].trim();
@@ -1323,6 +1441,7 @@ function createTranslator(env) {
           const v = splitVocative(text, g);
           if (v.voc) { vocs[i] = v.voc; vcloses[i] = v.close; text = v.rest; }
         }
+        if (sl === 'zh' && tl === 'vi') { const [t2, pv] = pronPre(text, pron); text = t2; if (pv) prons[i] = pv; }
         return gProtect(g, text).split('\n').map((x) => x.trim()).join(' ');
       });
       const forced = opts.source && opts.source !== 'auto';
@@ -1343,31 +1462,43 @@ function createTranslator(env) {
       }
       ids.forEach((i, k) => {
         let t = tr[k];
+        if (sl === 'zh' && tl === 'vi') t = enLeftFix(t);
+        if (prons[i]) t = pronPost(t, prons[i]);
         if (g.rx) {
           t = gSpace(g, t);
           t = gSecondPass(g, gRestore(g, t, true), true);
         }
-        if (vocs[i] !== undefined && t) t = vocs[i] + ', ' + lowerLead(t) + vcloses[i];
+        if (vocs[i] !== undefined && t) t = vocs[i] + ', ' + lowerLead(t, leadNames) + vcloses[i];
         t = postprocess(t, tl, sl, lines[i]);
         const lead = tl === 'vi' ? (lines[i].match(LEAD_RE)[1] || '').replace(/　/g, '') : '';
         out[i] = t ? lead + t : '';
       });
     }
+    // dòng CJK / Hangul còn nguyên văn (engine trả nguyên cả lô) -> thử lại riêng từng dòng, ngôn ngữ nguồn theo nhận diện của dòng (một lần)
+    if (!opts.source || opts.source === 'auto') {
+      const retry = idx.filter((i) => detectLang(lines[i]) !== tl && stillSource(lines[i], out[i]));
+      for (const i of retry.slice(0, MAX_RETRY_LINES)) {
+        try {
+          const o = await translateLines([lines[i]], { ...opts, source: detectLang(lines[i]) });
+          if (o[0] && !stillSource(lines[i], o[0])) out[i] = o[0];
+        } catch (e) { /* giữ bản cũ */ }
+      }
+    }
     return out;
   }
 
-  return { translateLines, detectLang, postprocess, toHanViet, loadHanViet, detectNames, cool, internals: { makeGlossary, gProtect, gRestore, splitVocative } };
+  return { translateLines, stillSource, detectLang, postprocess, toHanViet, loadHanViet, detectNames, cool, internals: { makeGlossary, gProtect, gRestore, splitVocative, sfxKeys, lowerLead, pronPre, pronPost, enLeftFix, FLAGS } };
 }
 
 // ---- core.js ----
 /* TranslaterArtSup mobile — hạ tầng: GM wrapper, cài đặt, IndexedDB, tải model / dữ liệu từ CDN, OCR host (Web Worker -> luồng chính). */
-const TAS_VERSION = '0.1.5';
+const TAS_VERSION = '0.1.6';
 const TAS_TEST = false;       // build.mjs --test đổi thành true (cho phép nguồn http://127.0.0.1 + móc kiểm thử)
 const UPDATE_URL = 'https://raw.githubusercontent.com/DanhBoo/translaterartsup-public/main/userscript/translaterartsup.user.js';
 // Repo công khai. Giữ @main (SHA commit của kho công khai khác kho riêng); file model/dữ liệu gắn thêm ?v=<phiên bản> để bust cache. Đổi tay: Cài đặt > Nâng cao > Nguồn (chỉ https://).
 const CDN_BASE_DEFAULT = 'https://cdn.jsdelivr.net/gh/DanhBoo/translaterartsup-public@main/userscript/';
 const ORT_BASE_DEFAULT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
-const DATA_VERSION = 'd1';
+const DATA_VERSION = 'd2';
 const MODEL_VERSION = 'm1';
 // SHA-256 của onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.wasm: kiểm trước khi dùng (nguồn ortBase bị thay / mirror hỏng thì từ chối).
 const ORT_WASM_SHA256 = '71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4';
@@ -1965,9 +2096,10 @@ function h(tag, props, ...kids) {
   return el;
 }
 
-const LANG_NAMES = [['vi', 'Tiếng Việt'], ['en', 'English'], ['zh-CN', '中文 (giản thể)'], ['zh-TW', '中文 (phồn thể)'], ['ja', '日本語'],
-  ['ko', '한국어'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['ru', 'Русский'], ['th', 'ไทย'], ['id', 'Indonesia'],
-  ['pt', 'Português'], ['it', 'Italiano']];
+const LANG_NAMES = [['vi', 'Tiếng Việt'], ['en', 'Tiếng Anh (English)'], ['zh-CN', 'Tiếng Trung giản thể (中文)'],
+  ['zh-TW', 'Tiếng Trung phồn thể (中文)'], ['ja', 'Tiếng Nhật (日本語)'], ['ko', 'Tiếng Hàn (한국어)'], ['fr', 'Tiếng Pháp (Français)'],
+  ['de', 'Tiếng Đức (Deutsch)'], ['es', 'Tiếng Tây Ban Nha (Español)'], ['ru', 'Tiếng Nga (Русский)'], ['th', 'Tiếng Thái (ไทย)'],
+  ['id', 'Tiếng Indonesia'], ['pt', 'Tiếng Bồ Đào Nha (Português)'], ['it', 'Tiếng Ý (Italiano)']];
 
 const UI_CSS = `
 :host { all: initial; }
@@ -2261,7 +2393,7 @@ const UI = (() => {
         h('div', { class: 'credits' },
           h('p', { text: 'OCR chạy ngay trên máy bạn (onnxruntime-web, MIT; model PP-OCRv5 của PaddleOCR, Apache-2.0). Ảnh không bị gửi đi để đọc chữ.' }),
           h('p', { text: 'Chữ đã đọc / chữ trên trang được gửi tới Google Dịch hoặc Microsoft (Edge) để dịch. Không có máy chủ riêng.' }),
-          h('p', { text: 'Âm Hán-Việt: Thiều Chửu / Trần Văn Chánh / hanviet-pinyin-wordlist (MIT) và CC-CEDICT (CC BY-SA 4.0) — dữ liệu phái sinh dùng lại theo cùng giấy phép CC BY-SA 4.0.' }))),
+          h('p', { text: 'Dữ liệu: hanviet-pinyin-wordlist (MIT), Wiktionary qua kaikki.org (CC BY-SA 4.0), CC-CEDICT (CC BY-SA 4.0), Unihan (Unicode License) — dữ liệu phái sinh dùng lại theo CC BY-SA 4.0.' }))),
     );
     wrap.append(scrim, sheetEl);
   }
@@ -2484,7 +2616,7 @@ const TextTr = (() => {
     if (miss.length) {
       const res = await Tr.translateLines(miss, trOpts());
       const pairs = [];
-      miss.forEach((t, i) => { map.set(t, res[i]); if (res[i]) pairs.push([t, res[i]]); });
+      miss.forEach((t, i) => { map.set(t, res[i]); if (res[i] && !Tr.stillSource(t, res[i])) pairs.push([t, res[i]]); });   // còn nguyên văn nguồn: không cache
       TCache.put(pairs);
     }
     for (const it of items) it.tr = map.get(it.text) || '';
@@ -2961,7 +3093,7 @@ const Imgs = (() => {
         const first = todo[need[0]];
         const res = await Tr.translateLines(need.map((i) => texts[i]), trOpts({ source: first.src }));
         const pairs = [];
-        need.forEach((i, k) => { todo[i].tr = res[k] || ''; if (res[k]) pairs.push([texts[i], res[k]]); });
+        need.forEach((i, k) => { todo[i].tr = res[k] || ''; if (res[k] && !Tr.stillSource(texts[i], res[k])) pairs.push([texts[i], res[k]]); });
         TCache.put(pairs);
       } catch (e) {
         pausedUntil = Date.now() + 10000;

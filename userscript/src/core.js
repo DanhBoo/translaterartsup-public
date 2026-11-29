@@ -1,11 +1,11 @@
 /* TranslaterArtSup mobile — hạ tầng: GM wrapper, cài đặt, IndexedDB, tải model / dữ liệu từ CDN, OCR host (Web Worker -> luồng chính). */
-const TAS_VERSION = '0.1.5';
+const TAS_VERSION = '0.1.6';
 const TAS_TEST = false;       // build.mjs --test đổi thành true (cho phép nguồn http://127.0.0.1 + móc kiểm thử)
 const UPDATE_URL = 'https://raw.githubusercontent.com/DanhBoo/translaterartsup-public/main/userscript/translaterartsup.user.js';
 // Repo công khai. Giữ @main (SHA commit của kho công khai khác kho riêng); file model/dữ liệu gắn thêm ?v=<phiên bản> để bust cache. Đổi tay: Cài đặt > Nâng cao > Nguồn (chỉ https://).
 const CDN_BASE_DEFAULT = 'https://cdn.jsdelivr.net/gh/DanhBoo/translaterartsup-public@main/userscript/';
 const ORT_BASE_DEFAULT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
-const DATA_VERSION = 'd1';
+const DATA_VERSION = 'd2';
 const MODEL_VERSION = 'm1';
 // SHA-256 của onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.wasm: kiểm trước khi dùng (nguồn ortBase bị thay / mirror hỏng thì từ chối).
 const ORT_WASM_SHA256 = '71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4';

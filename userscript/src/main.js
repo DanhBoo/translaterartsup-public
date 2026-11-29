@@ -204,7 +204,7 @@ const TextTr = (() => {
     if (miss.length) {
       const res = await Tr.translateLines(miss, trOpts());
       const pairs = [];
-      miss.forEach((t, i) => { map.set(t, res[i]); if (res[i]) pairs.push([t, res[i]]); });
+      miss.forEach((t, i) => { map.set(t, res[i]); if (res[i] && !Tr.stillSource(t, res[i])) pairs.push([t, res[i]]); });   // còn nguyên văn nguồn: không cache
       TCache.put(pairs);
     }
     for (const it of items) it.tr = map.get(it.text) || '';
@@ -681,7 +681,7 @@ const Imgs = (() => {
         const first = todo[need[0]];
         const res = await Tr.translateLines(need.map((i) => texts[i]), trOpts({ source: first.src }));
         const pairs = [];
-        need.forEach((i, k) => { todo[i].tr = res[k] || ''; if (res[k]) pairs.push([texts[i], res[k]]); });
+        need.forEach((i, k) => { todo[i].tr = res[k] || ''; if (res[k] && !Tr.stillSource(texts[i], res[k])) pairs.push([texts[i], res[k]]); });
         TCache.put(pairs);
       } catch (e) {
         pausedUntil = Date.now() + 10000;

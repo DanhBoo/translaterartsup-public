@@ -13,9 +13,10 @@ function h(tag, props, ...kids) {
   return el;
 }
 
-const LANG_NAMES = [['vi', 'Tiếng Việt'], ['en', 'English'], ['zh-CN', '中文 (giản thể)'], ['zh-TW', '中文 (phồn thể)'], ['ja', '日本語'],
-  ['ko', '한국어'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['ru', 'Русский'], ['th', 'ไทย'], ['id', 'Indonesia'],
-  ['pt', 'Português'], ['it', 'Italiano']];
+const LANG_NAMES = [['vi', 'Tiếng Việt'], ['en', 'Tiếng Anh (English)'], ['zh-CN', 'Tiếng Trung giản thể (中文)'],
+  ['zh-TW', 'Tiếng Trung phồn thể (中文)'], ['ja', 'Tiếng Nhật (日本語)'], ['ko', 'Tiếng Hàn (한국어)'], ['fr', 'Tiếng Pháp (Français)'],
+  ['de', 'Tiếng Đức (Deutsch)'], ['es', 'Tiếng Tây Ban Nha (Español)'], ['ru', 'Tiếng Nga (Русский)'], ['th', 'Tiếng Thái (ไทย)'],
+  ['id', 'Tiếng Indonesia'], ['pt', 'Tiếng Bồ Đào Nha (Português)'], ['it', 'Tiếng Ý (Italiano)']];
 
 const UI_CSS = `
 :host { all: initial; }
@@ -309,7 +310,7 @@ const UI = (() => {
         h('div', { class: 'credits' },
           h('p', { text: 'OCR chạy ngay trên máy bạn (onnxruntime-web, MIT; model PP-OCRv5 của PaddleOCR, Apache-2.0). Ảnh không bị gửi đi để đọc chữ.' }),
           h('p', { text: 'Chữ đã đọc / chữ trên trang được gửi tới Google Dịch hoặc Microsoft (Edge) để dịch. Không có máy chủ riêng.' }),
-          h('p', { text: 'Âm Hán-Việt: Thiều Chửu / Trần Văn Chánh / hanviet-pinyin-wordlist (MIT) và CC-CEDICT (CC BY-SA 4.0) — dữ liệu phái sinh dùng lại theo cùng giấy phép CC BY-SA 4.0.' }))),
+          h('p', { text: 'Dữ liệu: hanviet-pinyin-wordlist (MIT), Wiktionary qua kaikki.org (CC BY-SA 4.0), CC-CEDICT (CC BY-SA 4.0), Unihan (Unicode License) — dữ liệu phái sinh dùng lại theo CC BY-SA 4.0.' }))),
     );
     wrap.append(scrim, sheetEl);
   }

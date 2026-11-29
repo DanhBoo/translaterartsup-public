@@ -97,6 +97,11 @@ const ort = __tasOrt.call(globalThis);
 ${body}
 })();
 `;
+// Safari < 16.4 (iOS 15.1-16.3) không phân tích nổi lookbehind -> cả script chết. Chặn ở bước build (tên nhóm (?<name> vẫn được).
+for (const [re, why] of [[/\(\?<[=!]/, 'lookbehind (?<= / (?<!) — Safari < 16.4'], [/static\s*\{/, 'class static block — Safari < 16.4']]) {
+  const mm = re.exec(out);
+  if (mm) throw new Error('Cú pháp không hỗ trợ trên iOS 15.1-16.3: ' + why + ' tại "' + out.slice(Math.max(0, mm.index - 40), mm.index + 60).replace(/\s+/g, ' ') + '"');
+}
 fs.writeFileSync(path.join(here, TEST ? 'translaterartsup.test.user.js' : 'translaterartsup.user.js'), out);
 // dữ liệu cho CDN
 const dst = path.join(here, 'data');

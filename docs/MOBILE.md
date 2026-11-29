@@ -5,7 +5,7 @@ Một file userscript tự chứa: **đọc chữ trong ảnh ngay trên điện
 **Link cài (raw):** `https://raw.githubusercontent.com/DanhBoo/translaterartsup-public/main/userscript/translaterartsup.user.js`
 
 ## Cài trên iPhone (Safari)
-1. Cài app **Userscripts** (App Store, miễn phí, tác giả quoid). Mở app, bấm "Set Directory" chọn một thư mục lưu script (iOS 15.1+; bản mới tự đặt sẵn).
+1. Cài app **Userscripts** (App Store, miễn phí, tác giả quoid). Mở app, bấm "Set Directory" chọn một thư mục lưu script (iOS 15.1+; bản mới tự đặt sẵn). Script không dùng cú pháp mới hơn Safari 15.1 (build chặn lookbehind regex).
 2. Cài đặt iPhone > Safari > Tiện ích mở rộng > **Userscripts** > Bật; cho phép "Mọi trang web" (hoặc từng trang).
 3. Trong Safari mở link raw ở trên. Chạm biểu tượng tiện ích (aA) > Userscripts > thấy lời nhắc cài script, bấm **Install**. Cách khác: tải file `.user.js` về và chép vào thư mục Userscripts (Files).
 4. Mở trang truyện > nút nổi (ô bo góc mờ kiểu AssistiveTouch, hai vòng tròn trắng) xuất hiện cạnh phải màn hình. Sau 3 giây không chạm nút mờ đi (45%), chạm là rõ lại.
@@ -45,7 +45,7 @@ Một file userscript tự chứa: **đọc chữ trong ảnh ngay trên điện
 - Model và dữ liệu Hán-Việt tải từ jsDelivr (CDN của kho GitHub công khai). Không có máy chủ riêng, không thu thập dữ liệu.
 
 ## Ghi công
-OCR: PaddleOCR PP-OCRv5 (Apache-2.0) qua RapidOCR; chạy bằng onnxruntime-web (MIT). Hán-Việt: Thiều Chửu / Trần Văn Chánh, hanviet-pinyin-wordlist (MIT), CC-CEDICT (CC BY-SA 4.0). Chi tiết: `userscript/models/LICENSES.md`.
+OCR: PaddleOCR PP-OCRv5 (Apache-2.0) qua RapidOCR; chạy bằng onnxruntime-web (MIT). Dữ liệu: hanviet-pinyin-wordlist (MIT), Wiktionary qua kaikki.org (CC BY-SA 4.0), CC-CEDICT (CC BY-SA 4.0), Unihan (Unicode License). Chi tiết: `userscript/models/LICENSES.md`.
 
 ## Cho người phát triển
 - Mã nguồn `userscript/src/*.js`; `node userscript/build.mjs [--repo owner/repo] [--ref main|tag]` ghép thành `translaterartsup.user.js` (kèm `ort.wasm.min.js` + glue wasm nhúng sẵn) và chép `data/` cần dùng. Giữ `@main` mặc định (SHA của kho công khai khác kho riêng); `--repo/--ref` ghim cả `CDN_BASE_DEFAULT` lẫn `UPDATE_URL`/`@downloadURL`; `@version` lấy từ `TAS_VERSION` trong `core.js`. Bản clone mới: `vendor/ort/ort-wasm-simd-threaded.mjs` (không nằm trong git) tự tải từ jsDelivr npm `onnxruntime-web@1.22.0` và kiểm SHA-256; `--fetch-wasm` tải thêm file `.wasm` (chỉ cần cho test). Wasm khi chạy cũng bị kiểm SHA-256 cố định (`ORT_WASM_SHA256`) trước khi dùng. `node userscript/test/unit.mjs`: kiểm hậu xử lý / glossary / tên riêng (cùng ca với `tests/test_translator_t24.py`; file model gắn `?v=<MODEL_VERSION>` để đổi bản. `node userscript/build.mjs --test` xuất `translaterartsup.test.user.js` có móc kiểm thử và cho nguồn `http://127.0.0.1`; bản phát hành bị cắt móc `__TAS_HARNESS__` và chỉ nhận nguồn model `https://`.

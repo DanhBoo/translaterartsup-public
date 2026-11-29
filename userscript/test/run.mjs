@@ -408,9 +408,9 @@ try {
       const keys = []; for (let i = 0; i < 20; i++) if ((await A.IDB.get('txt', 'b' + i)) !== undefined) keys.push(i);
       return { killed, left: keys.length, minKept: Math.min(...keys), maxKept: Math.max(...keys) };`);
     result.versions = await ev(`
-      await A.IDB.set('data', 'd0:old.json', 'x'); await A.IDB.set('data', 'd1:new.json', 'y'); await A.IDB.set('models', 'm0:old.onnx', 'x'); await A.IDB.set('models', 'm1:new.onnx', 'y');
+      await A.IDB.set('data', 'd0:old.json', 'x'); await A.IDB.set('data', 'd2:new.json', 'y'); await A.IDB.set('models', 'm0:old.onnx', 'x'); await A.IDB.set('models', 'm1:new.onnx', 'y');
       const n = await A.IDB.sweepVersions();
-      return { n, oldGone: (await A.IDB.get('data', 'd0:old.json')) === undefined && (await A.IDB.get('models', 'm0:old.onnx')) === undefined, newKept: (await A.IDB.get('data', 'd1:new.json')) === 'y' && (await A.IDB.get('models', 'm1:new.onnx')) === 'y' };`);
+      return { n, oldGone: (await A.IDB.get('data', 'd0:old.json')) === undefined && (await A.IDB.get('models', 'm0:old.onnx')) === undefined, newKept: (await A.IDB.get('data', 'd2:new.json')) === 'y' && (await A.IDB.get('models', 'm1:new.onnx')) === 'y' };`);
     result.memCap = await ev("for (let i = 0; i < 6500; i++) A.TCache.memSet('m' + i, 'v'); return A.TCache.mem.size;");
     result.ok = result.lru.left === 40 && result.lru.legacyGone && result.lru.minKept === 61 && result.touch.k0Kept && result.touch.k1Gone && result.touch.k59Kept && result.bytes.left < 20 && result.bytes.maxKept === 19 && result.versions.oldGone && result.versions.newKept && result.memCap === 6000;
   } else if (mode === 'sha') {
