@@ -41,6 +41,7 @@
     LOAD: 'tas:load',                // boot -> bg: chèn content.js + pagemode.js vào tab này
     TRIGGER: 'tas:trigger',          // bg/popup -> content: dịch khung nhìn
     TOGGLE_AUTO: 'tas:toggle-auto',  // bg -> content
+    SHOW: 'tas:show',                // bg/popup -> content: hiện lại nút đã ẩn bằng ⓧ
   });
 
   const ERR_NO_SERVER = 'Chưa chạy server dịch — mở run.bat';

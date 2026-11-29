@@ -142,6 +142,64 @@ try {
     await sleep(300);
     result.afterDrag = await H('(() => { const b = A.UI.el().fab.getBoundingClientRect(); return { left: Math.round(b.left), top: Math.round(b.top), active: A.Ctl.active }; })()');
     await cdp.shot(path.join(shotDir, 'mobile-ui-dragged.png'));
+  } else if (mode === 'dismiss') {
+    await goto('http://127.0.0.1:8838/text.html');
+    const snap = () => cdp.eval('document.body.innerHTML');
+    const before = await snap();
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const center = (sel) => H(`(() => { const b = ${sel}.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+    const drag = async (to, hold) => {
+      const [fx, fy] = await center('A.UI.el().fab');
+      await touch('touchStart', fx, fy);
+      for (let i = 1; i <= 12; i++) { await touch('touchMove', fx + (to[0] - fx) * i / 12, fy + (to[1] - fy) * i / 12); await sleep(20); }
+      await sleep(250);
+      if (hold) await hold();
+      await touch('touchEnd');
+      await sleep(300);
+    };
+    const st = () => H('({ hidden: A.UI.hidden, active: A.Ctl.active, dismissed: A.Ctl.dismissed, fabDisplay: A.UI.el().fab.style.display, toast: A.UI.el().toastEl ? A.UI.el().toastEl.textContent : null })');
+    result.xLabel = await H('A.UI.el().xt.getAttribute("aria-label")');
+    // 1) dịch rồi kéo vào ⓧ
+    await tapFab();
+    await waitFor('A.TextTr.active && A.TextTr.count >= 8 && !A.TextTr.busy', 90000, 'chữ xong');
+    const xc = await center('A.UI.el().xt');
+    await drag(xc, async () => { result.duringDrag = await H('({ on: A.UI.el().xt.classList.contains("on"), near: A.UI.el().xt.classList.contains("near") })'); });
+    result.afterDrop = await st();
+    result.domIdentical1 = (await snap()) === before;
+    // dừng: không tự dịch lại
+    await sleep(1800);
+    result.stillOff = await H('!A.Ctl.active && !A.TextTr.active');
+    // 2) Hoàn tác
+    const [ux, uy] = await center('A.UI.el().toastEl.querySelector("button")');
+    await touch('touchStart', ux, uy); await sleep(60); await touch('touchEnd');
+    await waitFor('A.Ctl.active && !A.UI.hidden', 20000, 'hoàn tác');
+    await waitFor('A.TextTr.count >= 8 && !A.TextTr.busy', 60000, 'dịch lại');
+    result.afterUndo = await st();
+    // 3) kéo chỗ khác: chỉ đổi vị trí
+    await drag([60, 300]);
+    result.afterElsewhere = await st();
+    result.elsewherePos = await H('(() => { const b = A.UI.el().fab.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top)]; })()');
+    // 4) ẩn lần nữa -> menu "Hiện nút dịch"
+    const xc2 = await center('A.UI.el().xt');
+    await drag(await center('A.UI.el().xt'));
+    result.dismissed2 = await st();
+    result.domIdentical2 = (await snap()) === before;
+    await sleep(3400);
+    result.toastGone = await H('!A.UI.el().toastEl');
+    result.menus = await cdp.eval('Object.keys(window.__menus)');
+    await cdp.eval('window.__menus["Hiện nút dịch"]()');
+    await sleep(300);
+    result.afterMenuShow = await st();
+    // 5) ẩn + "Dịch trang này"
+    await drag(await center('A.UI.el().xt'));
+    await cdp.eval('window.__menus["Dịch trang này"]()');
+    await waitFor('A.Ctl.active && !A.UI.hidden', 20000, 'menu dịch');
+    result.afterMenuTranslate = await st();
+    // 6) tải lại: nút trở lại (không lưu trạng thái)
+    await cdp.send('Page.navigate', { url: 'http://127.0.0.1:8838/text.html' });
+    await sleep(1500);
+    await waitFor('!!A.UI.el().fab', 30000, 'fab sau reload');
+    result.afterReload = await st();
   } else if (mode === 'auto') {
     await goto('http://127.0.0.1:8838/text.html');
     await waitFor('A.TextTr.active && A.TextTr.count >= 8 && !A.TextTr.busy', 90000, 'tự dịch');

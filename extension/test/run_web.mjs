@@ -150,6 +150,49 @@ async function main() {
   check('ảnh dài: khung của lát đầu hiện TRƯỚC khi cả ảnh xong', early && early.n > 0 && early.done === 0 && early.ms < 1000, early);
   await tap(); await sleep(200);
 
+  // ------------------------------------------------ 8. kéo nút vào ⓧ để ẩn
+  await load('web.html', settings({ webTranslate: false }));
+  const bodyClean = () => p.eval(`(() => { const c = document.body.cloneNode(true); c.querySelectorAll('tas-floating-translator, script').forEach(e => e.remove()); return c.innerHTML; })()`);
+  const orig8 = await bodyClean();
+  const ctr = (expr) => p.eval(`(() => { const r = ${expr}.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  async function dragBtn(to, mid) {
+    const [x, y] = await ctr('T.api().btn');
+    await p.mouse('mouseMoved', x, y, 0); await p.mouse('mousePressed', x, y);
+    for (let i = 1; i <= 12; i++) { await p.mouse('mouseMoved', x + (to[0] - x) * i / 12, y + (to[1] - y) * i / 12); await sleep(15); }
+    await sleep(200);
+    if (mid) await mid();
+    await p.mouse('mouseReleased', to[0], to[1], 0); await sleep(300);
+  }
+  await tap();
+  await p.eval('T.until(() => T.active() && T.api().state === "translated", 4000)');
+  check('ⓧ có aria-label "Ẩn nút dịch"', (await p.eval(`T.api().xEl.getAttribute('aria-label')`)) === 'Ẩn nút dịch');
+  let nearInfo = null;
+  await dragBtn(await ctr('T.api().xEl'), async () => { nearInfo = await p.eval(`({ on: T.api().xEl.classList.contains('on'), near: T.api().xEl.classList.contains('near') })`); });
+  check('đang kéo: ⓧ hiện + phóng to khi nút ở gần', nearInfo && nearInfo.on && nearInfo.near, nearInfo);
+  const after8 = await bodyClean();
+  check('thả vào ⓧ: tắt dịch, nút ẩn, DOM trang y hệt bản gốc',
+    !(await p.eval('T.active()')) && (await p.eval('T.api().dismissed')) && (await p.eval('T.api().btn.hidden')) && after8 === orig8
+  );
+  const toastTxt = await p.eval('T.api().toastEl && T.api().toastEl.textContent');
+  check('toast "Đã ẩn nút dịch — tải lại trang để hiện lại" + Hoàn tác', /Đã ẩn nút dịch — tải lại trang để hiện lại/.test(toastTxt || '') && /Hoàn tác/.test(toastTxt || ''), toastTxt);
+  await sleep(1500);
+  check('đã ẩn: không tự dịch lại', !(await p.eval('T.active()')));
+  const [ux, uy] = await ctr(`T.api().toastEl.querySelector('button')`);
+  await p.mouse('mouseMoved', ux, uy, 0); await p.mouse('mousePressed', ux, uy); await sleep(50); await p.mouse('mouseReleased', ux, uy, 0);
+  check('Hoàn tác: nút hiện lại và dịch lại trang', await p.eval('T.until(() => !T.api().dismissed && !T.api().btn.hidden && T.active(), 3000)'));
+  await p.eval(`T.until(() => T.txt('p1').startsWith('VI: '), 4000)`);
+  await dragBtn([200, 200]);
+  check('kéo ra chỗ khác (xa ⓧ): chỉ đổi vị trí, không ẩn, vẫn đang dịch', !(await p.eval('T.api().dismissed')) && (await p.eval('T.active()')) && !(await p.eval('T.api().btn.hidden')));
+  await dragBtn(await ctr('T.api().xEl'));
+  await sleep(3300);
+  check('hết 3 giây toast tự mất, host gỡ khỏi DOM', !(await p.eval('T.api().toastEl')) && !(await p.eval(`!!document.querySelector('tas-floating-translator')`)));
+  await p.eval(`T.H().command('tas:show')`); await sleep(300);
+  check('lệnh "Hiện nút dịch" (menu / popup) hiện lại nút, chưa dịch', !(await p.eval('T.api().dismissed')) && !(await p.eval('T.api().btn.hidden')) && !(await p.eval('T.active()')) && (await p.eval(`!!document.querySelector('tas-floating-translator')`)));
+  await dragBtn(await ctr('T.api().xEl')); await sleep(300);
+  await p.eval(`T.H().command('tas:trigger')`);
+  check('Alt+T khi đang ẩn: hiện lại nút và dịch', await p.eval('T.until(() => !T.api().dismissed && T.active(), 4000)'));
+  await tap(); await sleep(200);
+
   check('không có lỗi JS', errors.length === 0, errors);
   await p.close();
   const failed = results.filter((r) => !r.ok);

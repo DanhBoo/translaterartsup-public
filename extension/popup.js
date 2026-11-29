@@ -200,6 +200,15 @@ async function init() {
     }
   });
 
+  $('showBtn').disabled = !web;
+  $('showBtn').addEventListener('click', async () => {
+    if (!tab) return;
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: MSG.SHOW });
+      window.close();
+    } catch (_) { flash('Không chạy được trên trang này'); }
+  });
+
   $('shortcuts').addEventListener('click', (e) => {
     e.preventDefault();
     const edge = /Edg\//.test(navigator.userAgent);

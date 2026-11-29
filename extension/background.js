@@ -571,6 +571,7 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
 });
 
 const MENU_ID = 'tas-translate-viewport';
+const MENU_SHOW_ID = 'tas-show-button';
 
 chrome.runtime.onInstalled.addListener(() => {
   dropStaleKeys();
@@ -581,9 +582,16 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ['page', 'image', 'selection', 'link', 'video'],
       documentUrlPatterns: ['http://*/*', 'https://*/*'],
     });
+    chrome.contextMenus.create({
+      id: MENU_SHOW_ID,
+      title: 'Hiện nút dịch',
+      contexts: ['page', 'image', 'selection', 'link', 'video'],
+      documentUrlPatterns: ['http://*/*', 'https://*/*'],
+    });
   });
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === MENU_ID) sendToTab(tab, MSG.TRIGGER);
+  else if (info.menuItemId === MENU_SHOW_ID) sendToTab(tab, MSG.SHOW);
 });

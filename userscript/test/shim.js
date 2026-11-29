@@ -30,7 +30,8 @@
     });
     return { abort() {} };
   };
-  window.GM = { xmlHttpRequest: xhr, getValue: async (k, def) => (k in store ? store[k] : def), setValue: async (k, v) => { store[k] = v; } };
+  window.__menus = {};
+  window.GM = { registerMenuCommand: (l, f) => { window.__menus[l] = f; }, xmlHttpRequest: xhr, getValue: async (k, def) => (k in store ? store[k] : def), setValue: async (k, v) => { store[k] = v; } };
   window.GM_xmlhttpRequest = xhr;
   window.__TAS_HARNESS__ = {};
 })();

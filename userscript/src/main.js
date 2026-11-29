@@ -730,8 +730,15 @@ const Imgs = (() => {
 })();
 
 // ===================================================================== điều khiển
+function registerMenu(label, fn) {
+  try {
+    if (typeof GM !== 'undefined' && GM && typeof GM.registerMenuCommand === 'function') GM.registerMenuCommand(label, fn);
+    else if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand(label, fn);
+  } catch (e) { /* trình quản lý không hỗ trợ menu */ }
+}
+
 const Ctl = (() => {
-  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false;
+  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false, dismissed = false, wasOn = false, wasImgs = false;
   const SITE = location.hostname;
   const OFF_KEY = 'tas:off:' + SITE;
 
@@ -802,7 +809,7 @@ const Ctl = (() => {
 
   async function autoDecide(retry) {
     const s = Settings.v;
-    if (autoDeciding || active || userOff || !s.webTranslate || hostMatches(SITE, s.excludeSites)) return;
+    if (dismissed || autoDeciding || active || userOff || !s.webTranslate || hostMatches(SITE, s.excludeSites)) return;
     try { if (sessionStorage.getItem(OFF_KEY) === '1') { userOff = true; return; } } catch (e) { /* bỏ qua */ }
     if (document.hidden) { document.addEventListener('visibilitychange', () => autoDecide(0), { once: true }); return; }
     if (document.querySelector('input[type="password"]')) return;
@@ -813,11 +820,37 @@ const Ctl = (() => {
     try { await start({ images: !!s.autoImages }); } finally { autoDeciding = false; }
   }
 
+  /** Kéo nút vào ⓧ: tắt dịch (trả y hệt), ẩn nút + bánh răng, dừng tự dịch tới khi tải lại / Hoàn tác / menu. */
+  function dismiss() {
+    if (dismissed) return;
+    wasOn = active; wasImgs = imagesOn;
+    if (active) stop(false);              // false: không ghi cờ "người dùng tắt" vào sessionStorage — tải lại là có nút lại
+    dismissed = true; userOff = true;
+    UI.closeSheet(); UI.setHidden(true);
+    UI.toastAction('Đã ẩn nút dịch — tải lại trang để hiện lại', 'Hoàn tác', () => reshow(true), 3000);
+  }
+  function reshow(retranslate) {
+    if (!dismissed) return false;
+    dismissed = false; userOff = false;
+    try { sessionStorage.removeItem(OFF_KEY); } catch (e) { /* bỏ qua */ }
+    UI.toast('', 1); UI.setHidden(false);
+    if (retranslate && wasOn) start({ images: wasImgs });
+    wasOn = false;
+    refresh();
+    return true;
+  }
+  /** Menu userscript "Dịch trang này": hiện nút (nếu đang ẩn) rồi bật dịch. */
+  function translateNow() {
+    reshow(false);
+    if (!active) start({ images: Settings.v.imageMode });
+  }
+
   async function init() {
     await Settings.load();
     if (window.top !== window.self) return;                     // không chạy trong iframe
     UI.mount();
     UI.on({
+      dismiss,
       tap() { if (active) stop(true); else start({ images: Settings.v.imageMode }); },
       peek(on) { TextTr.peek(on); Imgs.peek(on); },
       imagesNow() { start({ images: true }); },
@@ -828,19 +861,22 @@ const Ctl = (() => {
       },
     });
     Settings.onChange((s, prev) => {
+      if (dismissed) return;
       if (s.target !== prev.target || s.engine !== prev.engine || s.glossary !== prev.glossary || s.ocrLang !== prev.ocrLang) {
         if (active) { const im = imagesOn; stop(false); Imgs.reset(); start({ images: im }); }
       }
       if (s.webTranslate && !prev.webTranslate) autoDecide(0);
       if (!s.webTranslate && active && !imagesOn) stop(false);
     });
+    registerMenu('Hiện nút dịch', () => { reshow(false); });
+    registerMenu('Dịch trang này', translateNow);
     refresh();
     autoDecide(0);
     let last = location.href;
     setInterval(() => { if (location.href !== last) { last = location.href; if (active) { stop(false); Imgs.reset(); } setTimeout(() => autoDecide(0), 800); } }, 1000);
   }
 
-  return { init, start, stop, refresh, onError, get active() { return active; }, get imagesOn() { return imagesOn; } };
+  return { init, start, stop, dismiss, reshow, translateNow, get dismissed() { return dismissed; }, refresh, onError, get active() { return active; }, get imagesOn() { return imagesOn; } };
 })();
 
 if (typeof window !== 'undefined') {

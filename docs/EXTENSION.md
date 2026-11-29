@@ -8,6 +8,7 @@ Dịch web như Google Dịch: mở trang nào cũng tự dịch (chữ + ảnh 
 - Chế độ dịch web **không tự tắt** khi cuộn, đổi cỡ cửa sổ hay bấm vào trang. Chỉ **bấm nút lại / Esc / Alt+T / nút trong popup** mới tắt, và trang về y hệt trước khi bật.
 - **Nội dung xuất hiện sau** (popup / menu mở bằng nút bấm, bình luận và danh sách tải thêm, chương kế (SPA), chữ bị React / Vue vẽ lại về bản gốc) được dịch dần: chỉ phần mới, không dịch lại cả trang. Chuỗi lặp lại lấy từ bộ nhớ, không gọi máy chủ.
 - Chọn *Chỉ dịch khung đang nhìn* trong popup thì nút làm như bản đầu: dịch phần đang thấy, cuộn quá ~40px là bản dịch biến mất.
+- **Ẩn nút bằng cách kéo vào ⓧ** (kiểu bong bóng chat): khi kéo nút, ⓧ hiện giữa đáy cửa sổ; thả vào đó → tắt dịch trang (chữ trả nguyên văn, bỏ lớp phủ ảnh, dừng hàng đợi + observer), ẩn nút, "Dịch web" không tự bật lại trên tab này tới khi tải lại. Toast 3 giây có **Hoàn tác**. Hiện lại không cần tải lại: popup → **Hiện nút dịch trên tab này**, menu chuột phải → **Hiện nút dịch**, hoặc **Alt+T** (hiện lại và dịch). Trạng thái ẩn không lưu qua lần tải lại.
 - **Tắt hẳn extension cho một trang web** (popup → *Bật extension trên …* bỏ chọn): không chèn gì vào trang, không có nút, phím tắt / menu / tự dịch đều không làm gì.
 
 Bản dịch do **máy chủ dịch chạy trên máy bạn** (`run.bat`, http://127.0.0.1:8765) làm. Extension chỉ gửi nội dung tới máy chủ local này.

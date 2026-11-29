@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TranslaterArtSup — Dịch trang & truyện (điện thoại)
 // @namespace    translaterartsup
-// @version      0.1.2
+// @version      0.1.3
 // @description  Dịch chữ trên trang + dịch ảnh truyện (OCR ngay trên điện thoại, onnxruntime-web) sang tiếng Việt. Không cần máy chủ.
 // @author       TranslaterArtSup
 // @match        http://*/*
@@ -18,6 +18,8 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM.registerMenuCommand
+// @grant        GM_registerMenuCommand
 // ==/UserScript==
 
 (function () {
@@ -1077,7 +1079,7 @@ function createTranslator(env) {
 
 // ---- core.js ----
 /* TranslaterArtSup mobile — hạ tầng: GM wrapper, cài đặt, IndexedDB, tải model / dữ liệu từ CDN, OCR host (Web Worker -> luồng chính). */
-const TAS_VERSION = '0.1.2';
+const TAS_VERSION = '0.1.3';
 const UPDATE_URL = 'https://raw.githubusercontent.com/DanhBoo/translaterartsup-public/main/userscript/translaterartsup.user.js';
 // Repo công khai; build.mjs --ref <tag> ghi @<tag> thay @main (jsDelivr cache @main tới ~12 h). Đổi tay: Cài đặt > Nâng cao > Nguồn.
 const CDN_BASE_DEFAULT = 'https://cdn.jsdelivr.net/gh/DanhBoo/translaterartsup-public@main/userscript/';
@@ -1451,6 +1453,15 @@ const UI_CSS = `
   background: rgba(20,20,22,.92); color: #fff; padding: 9px 14px; border-radius: 14px; font-size: 13px; text-align: center; pointer-events: none;
   box-shadow: 0 2px 12px rgba(0,0,0,.4); }
 .scrim { position: fixed; inset: 0; z-index: 2147483647; background: rgba(0,0,0,.35); }
+.dscrim { position: fixed; z-index: 2147483646; left: 0; right: 0; bottom: 0; height: 200px; pointer-events: none; opacity: 0; transition: opacity .18s;
+  background: linear-gradient(to top, rgba(0,0,0,.45), rgba(0,0,0,0)); }
+.dscrim.on { opacity: 1; }
+.xt { position: fixed; z-index: 2147483646; width: 64px; height: 64px; border-radius: 50%; left: 50%; margin-left: -32px; bottom: calc(32px + env(safe-area-inset-bottom));
+  display: flex; align-items: center; justify-content: center; font-size: 26px; color: #fff; background: rgba(28,28,30,.78); box-shadow: 0 2px 12px rgba(0,0,0,.4);
+  pointer-events: none; opacity: 0; transform: scale(.7); transition: transform .15s, opacity .15s, background .15s; }
+.xt.on { opacity: 1; transform: scale(1); } .xt.on.near { transform: scale(1.3); background: rgba(220,38,38,.92); }
+.toast.act { pointer-events: auto; display: flex; gap: 14px; align-items: center; }
+.toast.act button { all: unset; cursor: pointer; font-weight: 700; color: #93c5fd; padding: 4px 6px; }
 .sheet { position: fixed; z-index: 2147483647; left: 0; right: 0; bottom: 0; max-height: 82vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
   background: var(--bg); color: var(--fg); border-radius: 18px 18px 0 0; padding: 14px 16px calc(20px + env(safe-area-inset-bottom));
   box-shadow: 0 -4px 24px rgba(0,0,0,.35); max-width: 560px; margin: 0 auto; }
@@ -1474,8 +1485,8 @@ details { border-top: 1px solid var(--line); padding: 8px 0; } summary { font-we
 `;
 
 const UI = (() => {
-  let host = null, root = null, wrap = null, fab = null, core = null, gear = null, sheetEl = null, scrim = null, toastEl = null, toastTimer = 0;
-  const cb = { tap: () => {}, peek: () => {}, imagesNow: () => {}, clear: async () => '' };
+  let host = null, root = null, wrap = null, fab = null, core = null, gear = null, xt = null, dscrim = null, near = false, hidden = false, sheetEl = null, scrim = null, toastEl = null, toastTimer = 0;
+  const cb = { tap: () => {}, dismiss: () => {}, peek: () => {}, imagesNow: () => {}, clear: async () => '' };
   let pos = { side: 'r', y: 0.7 };
   const POS_KEY = 'pos:' + location.hostname;
   let state = 'idle';
@@ -1500,7 +1511,9 @@ const UI = (() => {
     core = h('div', { class: 'core', text: '文' });
     fab = h('div', { class: 'fab', role: 'button', 'aria-label': 'Dịch trang' }, core);
     gear = h('div', { class: 'gear', role: 'button', 'aria-label': 'Cài đặt dịch', text: '⚙' });
-    wrap.append(h('style', { text: UI_CSS }), fab, gear);
+    dscrim = h('div', { class: 'dscrim' });
+    xt = h('div', { class: 'xt', role: 'button', 'aria-label': 'Ẩn nút dịch', text: '✕' });
+    wrap.append(h('style', { text: UI_CSS }), dscrim, xt, fab, gear);
     root.append(wrap);
     (document.documentElement || document.body).append(host);
     place();
@@ -1524,10 +1537,11 @@ const UI = (() => {
     fab.addEventListener('pointermove', (e) => {
       if (!down) return;
       const dx = e.clientX - sx, dy = e.clientY - sy;
-      if (!moved && Math.hypot(dx, dy) > 9) { moved = true; clearTimeout(timer); fab.classList.add('drag'); }
+      if (!moved && Math.hypot(dx, dy) > 9) { moved = true; clearTimeout(timer); fab.classList.add('drag'); showX(true); }
       if (moved) {
         fab.style.left = (ox + dx) + 'px'; fab.style.top = (oy + dy) + 'px';
         gear.style.left = (ox + dx + 12) + 'px'; gear.style.top = (oy + dy - 20) + 'px';
+        updateNear();
       }
     });
     const end = (e) => {
@@ -1535,6 +1549,9 @@ const UI = (() => {
       down = false; clearTimeout(timer);
       try { fab.releasePointerCapture(pid); } catch (_) { /* bỏ qua */ }
       fab.classList.remove('drag');
+      const hit = moved && near && e.type === 'pointerup';
+      showX(false);
+      if (hit) { cb.dismiss(); return; }
       if (peeking) { fab.classList.remove('peeking'); cb.peek(false); return; }
       if (moved && e.type === 'pointerup') {
         const r = fab.getBoundingClientRect();
@@ -1546,6 +1563,34 @@ const UI = (() => {
     fab.addEventListener('pointerup', end);
     fab.addEventListener('pointercancel', end);
     fab.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  function showX(on) {
+    if (!xt) return;
+    xt.classList.toggle('on', on); dscrim.classList.toggle('on', on);
+    if (!on) { near = false; xt.classList.remove('near'); }
+  }
+  function updateNear() {
+    const a = fab.getBoundingClientRect(), b = xt.getBoundingClientRect();
+    const n = Math.hypot(a.left + a.width / 2 - (b.left + b.width / 2), a.top + a.height / 2 - (b.top + b.height / 2)) <= 70;
+    if (n === near) return;
+    near = n; xt.classList.toggle('near', n);
+    if (n) { try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) { /* bỏ qua */ } }
+  }
+  /** Ẩn / hiện nút + bánh răng (sau khi kéo vào ⓧ). */
+  function setHidden(v) {
+    hidden = !!v;
+    if (!fab) return;
+    fab.style.display = gear.style.display = hidden ? 'none' : '';
+    if (!hidden) place();
+  }
+  function toastAction(msg, label, onAction, ms) {
+    toast(msg, ms);
+    if (!toastEl) return;
+    toastEl.classList.add('act');
+    const b = h('button', { text: label });
+    b.addEventListener('click', (e) => { e.stopPropagation(); toast('', 1); onAction(); });
+    toastEl.append(b);
   }
 
   function setState(s, label) {
@@ -1638,12 +1683,13 @@ const UI = (() => {
   }
 
   return {
-    mount, setState, setTitle, toast, openSheet, closeSheet,
+    mount, setState, setTitle, toast, toastAction, setHidden, openSheet, closeSheet,
     on(o) { Object.assign(cb, o); },
     setInfo(i) { Object.assign(info, i); },
     get state() { return state; },
     get host() { return host; },
-    el() { return { fab, core, gear }; },
+    el() { return { fab, core, gear, xt, get toastEl() { return toastEl; } }; },
+    get hidden() { return hidden; },
   };
 })();
 
@@ -2380,8 +2426,15 @@ const Imgs = (() => {
 })();
 
 // ===================================================================== điều khiển
+function registerMenu(label, fn) {
+  try {
+    if (typeof GM !== 'undefined' && GM && typeof GM.registerMenuCommand === 'function') GM.registerMenuCommand(label, fn);
+    else if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand(label, fn);
+  } catch (e) { /* trình quản lý không hỗ trợ menu */ }
+}
+
 const Ctl = (() => {
-  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false;
+  let active = false, imagesOn = false, userOff = false, errAt = 0, autoDeciding = false, dismissed = false, wasOn = false, wasImgs = false;
   const SITE = location.hostname;
   const OFF_KEY = 'tas:off:' + SITE;
 
@@ -2452,7 +2505,7 @@ const Ctl = (() => {
 
   async function autoDecide(retry) {
     const s = Settings.v;
-    if (autoDeciding || active || userOff || !s.webTranslate || hostMatches(SITE, s.excludeSites)) return;
+    if (dismissed || autoDeciding || active || userOff || !s.webTranslate || hostMatches(SITE, s.excludeSites)) return;
     try { if (sessionStorage.getItem(OFF_KEY) === '1') { userOff = true; return; } } catch (e) { /* bỏ qua */ }
     if (document.hidden) { document.addEventListener('visibilitychange', () => autoDecide(0), { once: true }); return; }
     if (document.querySelector('input[type="password"]')) return;
@@ -2463,11 +2516,37 @@ const Ctl = (() => {
     try { await start({ images: !!s.autoImages }); } finally { autoDeciding = false; }
   }
 
+  /** Kéo nút vào ⓧ: tắt dịch (trả y hệt), ẩn nút + bánh răng, dừng tự dịch tới khi tải lại / Hoàn tác / menu. */
+  function dismiss() {
+    if (dismissed) return;
+    wasOn = active; wasImgs = imagesOn;
+    if (active) stop(false);              // false: không ghi cờ "người dùng tắt" vào sessionStorage — tải lại là có nút lại
+    dismissed = true; userOff = true;
+    UI.closeSheet(); UI.setHidden(true);
+    UI.toastAction('Đã ẩn nút dịch — tải lại trang để hiện lại', 'Hoàn tác', () => reshow(true), 3000);
+  }
+  function reshow(retranslate) {
+    if (!dismissed) return false;
+    dismissed = false; userOff = false;
+    try { sessionStorage.removeItem(OFF_KEY); } catch (e) { /* bỏ qua */ }
+    UI.toast('', 1); UI.setHidden(false);
+    if (retranslate && wasOn) start({ images: wasImgs });
+    wasOn = false;
+    refresh();
+    return true;
+  }
+  /** Menu userscript "Dịch trang này": hiện nút (nếu đang ẩn) rồi bật dịch. */
+  function translateNow() {
+    reshow(false);
+    if (!active) start({ images: Settings.v.imageMode });
+  }
+
   async function init() {
     await Settings.load();
     if (window.top !== window.self) return;                     // không chạy trong iframe
     UI.mount();
     UI.on({
+      dismiss,
       tap() { if (active) stop(true); else start({ images: Settings.v.imageMode }); },
       peek(on) { TextTr.peek(on); Imgs.peek(on); },
       imagesNow() { start({ images: true }); },
@@ -2478,19 +2557,22 @@ const Ctl = (() => {
       },
     });
     Settings.onChange((s, prev) => {
+      if (dismissed) return;
       if (s.target !== prev.target || s.engine !== prev.engine || s.glossary !== prev.glossary || s.ocrLang !== prev.ocrLang) {
         if (active) { const im = imagesOn; stop(false); Imgs.reset(); start({ images: im }); }
       }
       if (s.webTranslate && !prev.webTranslate) autoDecide(0);
       if (!s.webTranslate && active && !imagesOn) stop(false);
     });
+    registerMenu('Hiện nút dịch', () => { reshow(false); });
+    registerMenu('Dịch trang này', translateNow);
     refresh();
     autoDecide(0);
     let last = location.href;
     setInterval(() => { if (location.href !== last) { last = location.href; if (active) { stop(false); Imgs.reset(); } setTimeout(() => autoDecide(0), 800); } }, 1000);
   }
 
-  return { init, start, stop, refresh, onError, get active() { return active; }, get imagesOn() { return imagesOn; } };
+  return { init, start, stop, dismiss, reshow, translateNow, get dismissed() { return dismissed; }, refresh, onError, get active() { return active; }, get imagesOn() { return imagesOn; } };
 })();
 
 if (typeof window !== 'undefined') {

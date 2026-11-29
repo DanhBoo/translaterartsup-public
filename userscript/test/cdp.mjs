@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 
 export const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-export const PORT = 9340;
+export const PORT = Number(process.env.TAS_PORT || 9340);
 
 export async function launch(profileDir, extra = []) {
   fs.mkdirSync(profileDir, { recursive: true });

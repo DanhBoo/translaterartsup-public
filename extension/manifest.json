@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "TranslaterArtSup — Dịch web",
   "short_name": "TranslaterArtSup",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Dịch web: tự dịch trang (chữ + ảnh truyện) sang ngôn ngữ bạn chọn bằng máy chủ dịch local; bấm nút nổi để bật / tắt.",
   "icons": {
     "16": "icons/icon16.png",
